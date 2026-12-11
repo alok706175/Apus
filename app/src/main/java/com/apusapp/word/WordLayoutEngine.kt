@@ -1,0 +1,1403 @@
+package com.apusapp.word
+
+import android.graphics.Color
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.LeadingMarginSpan
+import android.text.style.MetricAffectingSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StrikethroughSpan
+import android.text.style.StyleSpan
+import android.text.style.SuperscriptSpan
+import android.text.style.SubscriptSpan
+import android.text.style.URLSpan
+import android.text.style.UnderlineSpan
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/**
+ * True metric pagination engine for Word documents (.docx / .doc).
+ * Uses Android StaticLayout and real font metrics in document point space (1 pt = 1/72 inch)
+ * to compute accurate line wrapping, paragraph spacing, table row/cell heights (with gridSpan & vMerge),
+ * inline/floating image placement, and rich header/footer reservation.
+ */
+object WordLayoutEngine {
+
+    sealed class LaidOutElement {
+        abstract val xPt: Float
+        abstract val yPt: Float
+        abstract val widthPt: Float
+        abstract val heightPt: Float
+
+        data class Paragraph(
+            val block: WordBlock.Paragraph,
+            val prefix: String,
+            override val xPt: Float,
+            override val yPt: Float,
+            override val widthPt: Float,
+            override val heightPt: Float,
+            val staticLayout: StaticLayout,
+            val backgroundColorArgb: Long? = null
+        ) : LaidOutElement()
+
+        data class Image(
+            val block: WordBlock.Image,
+            override val xPt: Float,
+            override val yPt: Float,
+            override val widthPt: Float,
+            override val heightPt: Float
+        ) : LaidOutElement()
+
+        data class Table(
+            val block: WordBlock.Table,
+            override val xPt: Float,
+            override val yPt: Float,
+            override val widthPt: Float,
+            override val heightPt: Float,
+            val cells: List<LaidOutTableCell>
+        ) : LaidOutElement()
+    }
+
+    data class LaidOutCellParagraph(
+        val block: WordBlock.Paragraph,
+        val staticLayout: StaticLayout,
+        val yOffsetPt: Float,
+        val heightPt: Float
+    )
+
+    data class LaidOutTableCell(
+        val cell: TableCell,
+        val rowIndex: Int,
+        val colIndex: Int,
+        val colSpan: Int,
+        val rowSpan: Int,
+        val xPt: Float,
+        val yPt: Float,
+        val widthPt: Float,
+        val heightPt: Float,
+        val paragraphs: List<LaidOutCellParagraph>,
+        val backgroundColorArgb: Long?,
+        val borderColorArgb: Long,
+        val borderWidthPt: Float,
+        val hasBorders: Boolean,
+        val paddingLeftPt: Float = 5f,
+        val paddingRightPt: Float = 5f,
+        val nestedTables: List<LaidOutElement.Table> = emptyList(),
+        val borders: WordCellBorders? = null,
+        val borderStyle: WordBorderStyle = WordBorderStyle.SINGLE
+    )
+
+    data class LaidOutHyperlink(
+        val xPt: Float,
+        val yPt: Float,
+        val widthPt: Float,
+        val heightPt: Float,
+        val url: String
+    )
+
+    data class OutlineEntry(
+        val title: String,
+        val headingLevel: Int,
+        val pageIndex: Int
+    )
+
+    data class WordLaidOutPage(
+        val pageIndex: Int,
+        val elements: List<LaidOutElement>,
+        val searchableText: String,
+        val hyperlinks: List<LaidOutHyperlink> = emptyList(),
+        val pageWidthPt: Float = 595f,
+        val pageHeightPt: Float = 842f,
+        val marginLeftPt: Float = 54f,
+        val marginRightPt: Float = 54f,
+        val marginTopPt: Float = 54f,
+        val marginBottomPt: Float = 54f,
+        val headerElements: List<LaidOutElement> = emptyList(),
+        val footerElements: List<LaidOutElement> = emptyList(),
+        val pageBorderColorArgb: Long? = null,
+        val columnCount: Int = 1
+    )
+
+    data class WordLayoutResult(
+        val pages: List<WordLaidOutPage>,
+        val pageWidthPt: Float,
+        val pageHeightPt: Float,
+        val marginLeftPt: Float,
+        val marginRightPt: Float,
+        val marginTopPt: Float,
+        val marginBottomPt: Float,
+        val headerElements: List<LaidOutElement>,
+        val footerElements: List<LaidOutElement>,
+        val headerTopPt: Float,
+        val footerTopPt: Float,
+        val watermarkText: String,
+        val pageBorderColorArgb: Long?,
+        val outline: List<OutlineEntry> = emptyList()
+    )
+
+    private data class SectionMetrics(
+        val props: WordSectionProperties,
+        val pageW: Float,
+        val pageH: Float,
+        val marginL: Float,
+        val marginR: Float,
+        val marginT: Float,
+        val marginB: Float,
+        val contentW: Float,
+        val headerElements: List<LaidOutElement>,
+        val footerElements: List<LaidOutElement>,
+        val headerTopPt: Float,
+        val footerTopPt: Float,
+        val bodyTopY: Float,
+        val bodyBottomY: Float,
+        val bodyHeight: Float,
+        val columnCount: Int
+    )
+
+    private fun computeSectionMetrics(props: WordSectionProperties, doc: WordDocumentModel): SectionMetrics {
+        val pageW = props.pageWidthPt.coerceAtLeast(180f)
+        val pageH = props.pageHeightPt.coerceAtLeast(240f)
+        val marginL = props.marginLeftPt.coerceIn(12f, pageW * 0.35f)
+        val marginR = props.marginRightPt.coerceIn(12f, pageW * 0.35f)
+        val marginT = props.marginTopPt.coerceIn(12f, pageH * 0.3f)
+        val marginB = props.marginBottomPt.coerceIn(12f, pageH * 0.3f)
+        val contentW = (pageW - marginL - marginR).coerceAtLeast(72f)
+
+        val headerContent = props.headerContent ?: doc.headerContent
+        val footerContent = props.footerContent ?: doc.footerContent
+
+        val headerElements = mutableListOf<LaidOutElement>()
+        val footerElements = mutableListOf<LaidOutElement>()
+        val headerTopPt = (marginT * 0.38f).coerceAtLeast(10f)
+        var headerHeightPt = 0f
+
+        val headerParas = headerContent.paragraphs.ifEmpty {
+            if (doc.headerText.isNotBlank()) {
+                listOf(
+                    WordBlock.Paragraph(
+                        runs = listOf(WordTextRun(text = doc.headerText, fontSizeSp = 9.5f, colorArgb = 0xFF6B7280L)),
+                        alignment = WordAlignment.CENTER,
+                        spaceAfterPt = 2f
+                    )
+                )
+            } else emptyList()
+        }
+        var hy = headerTopPt
+        for (hp in headerParas) {
+            val lp = measureParagraph(hp, prefix = "", xPt = marginL, yPt = hy, maxWidthPt = contentW)
+            headerElements.add(lp)
+            hy += lp.heightPt + hp.spaceAfterPt.coerceAtMost(4f)
+        }
+        for (hImg in headerContent.images) {
+            val maxImgW = contentW.coerceAtMost(140f)
+            val maxImgH = 36f
+            val scale = minOf(1f, maxImgW / hImg.widthPt.coerceAtLeast(1f), maxImgH / hImg.heightPt.coerceAtLeast(1f))
+            val iw = hImg.widthPt * scale
+            val ih = hImg.heightPt * scale
+            headerElements.add(LaidOutElement.Image(hImg, marginL, hy, iw, ih))
+            hy += ih + 2f
+        }
+        if (headerElements.isNotEmpty()) {
+            headerHeightPt = (hy - headerTopPt).coerceAtMost(pageH * 0.18f)
+        }
+
+        val footerParas = footerContent.paragraphs.ifEmpty {
+            if (doc.footerText.isNotBlank()) {
+                listOf(
+                    WordBlock.Paragraph(
+                        runs = listOf(WordTextRun(text = doc.footerText, fontSizeSp = 9.5f, colorArgb = 0xFF6B7280L)),
+                        alignment = WordAlignment.CENTER,
+                        spaceAfterPt = 0f
+                    )
+                )
+            } else emptyList()
+        }
+        var fy = 0f
+        val tempFooter = mutableListOf<LaidOutElement>()
+        for (fp in footerParas) {
+            val lp = measureParagraph(fp, prefix = "", xPt = marginL, yPt = fy, maxWidthPt = contentW)
+            tempFooter.add(lp)
+            fy += lp.heightPt + fp.spaceAfterPt.coerceAtMost(4f)
+        }
+        for (fImg in footerContent.images) {
+            val maxImgW = contentW.coerceAtMost(140f)
+            val maxImgH = 36f
+            val scale = minOf(1f, maxImgW / fImg.widthPt.coerceAtLeast(1f), maxImgH / fImg.heightPt.coerceAtLeast(1f))
+            val iw = fImg.widthPt * scale
+            val ih = fImg.heightPt * scale
+            tempFooter.add(LaidOutElement.Image(fImg, marginL, fy, iw, ih))
+            fy += ih + 2f
+        }
+        val footerHeightPt = fy.coerceAtMost(pageH * 0.15f)
+        val footerTopPt = (pageH - (marginB * 0.35f).coerceAtLeast(10f) - footerHeightPt).coerceAtLeast(pageH * 0.8f)
+        for (el in tempFooter) {
+            when (el) {
+                is LaidOutElement.Paragraph -> footerElements.add(el.copy(yPt = footerTopPt + el.yPt))
+                is LaidOutElement.Image -> footerElements.add(el.copy(yPt = footerTopPt + el.yPt))
+                is LaidOutElement.Table -> footerElements.add(el.copy(yPt = footerTopPt + el.yPt))
+            }
+        }
+
+        val bodyTopY = max(marginT, if (headerElements.isNotEmpty()) headerTopPt + headerHeightPt + 8f else marginT)
+        val bodyBottomY = minOf(pageH - marginB, if (footerElements.isNotEmpty()) footerTopPt - 8f else pageH - marginB)
+        val bodyHeight = (bodyBottomY - bodyTopY).coerceAtLeast(120f)
+        return SectionMetrics(
+            props = props,
+            pageW = pageW,
+            pageH = pageH,
+            marginL = marginL,
+            marginR = marginR,
+            marginT = marginT,
+            marginB = marginB,
+            contentW = contentW,
+            headerElements = headerElements,
+            footerElements = footerElements,
+            headerTopPt = headerTopPt,
+            footerTopPt = footerTopPt,
+            bodyTopY = bodyTopY,
+            bodyBottomY = bodyBottomY,
+            bodyHeight = bodyHeight,
+            columnCount = props.columnCount.coerceIn(1, 4)
+        )
+    }
+
+    fun layout(doc: WordDocumentModel): WordLayoutResult {
+        val defaultProps = WordSectionProperties(
+            pageWidthPt = doc.pageWidthPt,
+            pageHeightPt = doc.pageHeightPt,
+            marginLeftPt = doc.marginLeftPt,
+            marginRightPt = doc.marginRightPt,
+            marginTopPt = doc.marginTopPt,
+            marginBottomPt = doc.marginBottomPt,
+            columnCount = doc.columnCount,
+            pageBorderColorArgb = doc.pageBorderColorArgb,
+            headerContent = doc.headerContent,
+            footerContent = doc.footerContent
+        )
+
+        // Split blocks into (sectionBlocks, sectionProperties) chunks
+        val sections = mutableListOf<Pair<List<WordBlock>, WordSectionProperties>>()
+        var accBlocks = mutableListOf<WordBlock>()
+        for (b in doc.blocks) {
+            if (b is WordBlock.SectionBreak) {
+                sections.add(accBlocks to b.sectionProperties)
+                accBlocks = mutableListOf()
+            } else {
+                accBlocks.add(b)
+            }
+        }
+        val tailProps = doc.finalSectionProperties ?: defaultProps
+        if (accBlocks.isNotEmpty() || sections.isEmpty()) {
+            sections.add(accBlocks to tailProps)
+        }
+
+        val firstMetrics = computeSectionMetrics(sections.first().second, doc)
+        var activeMetrics = firstMetrics
+
+        data class FloatingBox(
+            val left: Float,
+            val top: Float,
+            val right: Float,
+            val bottom: Float,
+            val wrapMode: String
+        )
+
+        val pages = mutableListOf<WordLaidOutPage>()
+        val outlineEntries = mutableListOf<OutlineEntry>()
+        val seenOutlineBlockIds = mutableSetOf<Long>()
+        var currentElements = mutableListOf<LaidOutElement>()
+        val activeFloatingBoxes = mutableListOf<FloatingBox>()
+        val currentSearchText = StringBuilder()
+        var cursorY = activeMetrics.bodyTopY
+        var curColumn = 0
+        var numberedIndex = 1
+
+        fun flushPage() {
+            val pageIdx = pages.size
+            val pageLinks = mutableListOf<LaidOutHyperlink>()
+            currentElements.forEach { el ->
+                if (el is LaidOutElement.Paragraph) {
+                    if (el.block.headingLevel in 1..4 && seenOutlineBlockIds.add(el.block.id)) {
+                        val title = el.block.plainText().trim()
+                        if (title.isNotEmpty()) {
+                            outlineEntries.add(OutlineEntry(title, el.block.headingLevel, pageIdx))
+                        }
+                    }
+                    extractHyperlinks(el, pageLinks)
+                }
+            }
+            pages.add(
+                WordLaidOutPage(
+                    pageIndex = pageIdx,
+                    elements = currentElements.toList(),
+                    searchableText = currentSearchText.toString(),
+                    hyperlinks = pageLinks,
+                    pageWidthPt = activeMetrics.pageW,
+                    pageHeightPt = activeMetrics.pageH,
+                    marginLeftPt = activeMetrics.marginL,
+                    marginRightPt = activeMetrics.marginR,
+                    marginTopPt = activeMetrics.marginT,
+                    marginBottomPt = activeMetrics.marginB,
+                    headerElements = activeMetrics.headerElements,
+                    footerElements = activeMetrics.footerElements,
+                    pageBorderColorArgb = activeMetrics.props.pageBorderColorArgb,
+                    columnCount = activeMetrics.columnCount
+                )
+            )
+            currentElements = mutableListOf()
+            activeFloatingBoxes.clear()
+            currentSearchText.clear()
+            cursorY = activeMetrics.bodyTopY
+            curColumn = 0
+        }
+
+        fun advanceColumnOrPage() {
+            if (curColumn + 1 < activeMetrics.columnCount) {
+                curColumn++
+                cursorY = activeMetrics.bodyTopY
+            } else {
+                flushPage()
+            }
+        }
+
+        for ((secIdx, pair) in sections.withIndex()) {
+            val (secBlocks, secProps) = pair
+            val nextMetrics = computeSectionMetrics(secProps, doc)
+
+            if (secIdx > 0) {
+                val sameDimensions = nextMetrics.pageW == activeMetrics.pageW && nextMetrics.pageH == activeMetrics.pageH
+                when (secProps.breakType) {
+                    WordSectionBreakType.CONTINUOUS -> {
+                        if (!sameDimensions) {
+                            if (currentElements.isNotEmpty()) flushPage()
+                            activeMetrics = nextMetrics
+                            cursorY = activeMetrics.bodyTopY
+                            curColumn = 0
+                        } else {
+                            activeMetrics = nextMetrics
+                            cursorY = max(cursorY, activeMetrics.bodyTopY)
+                            curColumn = 0
+                        }
+                    }
+                    WordSectionBreakType.EVEN_PAGE -> {
+                        if (currentElements.isNotEmpty()) flushPage()
+                        activeMetrics = nextMetrics
+                        cursorY = activeMetrics.bodyTopY
+                        curColumn = 0
+                        if ((pages.size + 1) % 2 != 0) {
+                            flushPage() // insert blank odd page so section begins on an even page
+                        }
+                    }
+                    WordSectionBreakType.ODD_PAGE -> {
+                        if (currentElements.isNotEmpty()) flushPage()
+                        activeMetrics = nextMetrics
+                        cursorY = activeMetrics.bodyTopY
+                        curColumn = 0
+                        if ((pages.size + 1) % 2 == 0) {
+                            flushPage() // insert blank even page so section begins on an odd page
+                        }
+                    }
+                    WordSectionBreakType.NEXT_PAGE -> {
+                        if (currentElements.isNotEmpty()) flushPage()
+                        activeMetrics = nextMetrics
+                        cursorY = activeMetrics.bodyTopY
+                        curColumn = 0
+                    }
+                }
+            }
+
+            val colGap = if (activeMetrics.columnCount > 1) 16f else 0f
+            val colWidth = (activeMetrics.contentW - colGap * (activeMetrics.columnCount - 1)) / activeMetrics.columnCount
+
+            for (block in secBlocks) {
+                val pageW = activeMetrics.pageW
+                val pageH = activeMetrics.pageH
+                val marginL = activeMetrics.marginL
+                val contentW = activeMetrics.contentW
+                val bodyTopY = activeMetrics.bodyTopY
+                val bodyBottomY = activeMetrics.bodyBottomY
+                val bodyHeight = activeMetrics.bodyHeight
+                val colOriginX = marginL + curColumn * (colWidth + colGap)
+
+                when (block) {
+                    is WordBlock.PageBreak -> {
+                        numberedIndex = 1
+                        flushPage()
+                    }
+                    is WordBlock.SectionBreak -> Unit
+
+                    is WordBlock.Paragraph -> {
+                        if (block.listType != WordListType.NUMBERED) numberedIndex = 1
+                        val prefix = when (block.listType) {
+                            WordListType.BULLET -> "•  "
+                            WordListType.NUMBERED -> "${numberedIndex++}.  "
+                            WordListType.NONE -> ""
+                        }
+                        val listIndentPt = if (block.listType != WordListType.NONE) (block.listLevel * 14f + 8f) else 0f
+                        val effIndentL = (block.indentLeftPt + listIndentPt).coerceIn(0f, colWidth * 0.6f)
+                        val effIndentR = block.indentRightPt.coerceIn(0f, colWidth * 0.4f)
+                        val paraX = colOriginX + effIndentL
+                        val paraW = (colWidth - effIndentL - effIndentR).coerceAtLeast(48f)
+
+                        val spaceBefore = if (currentElements.isEmpty() && curColumn == 0) 0f else block.spaceBeforePt
+                        val spaceAfter = block.spaceAfterPt
+
+                        var paraStartY = cursorY + spaceBefore
+                        val fullSpannable = buildSpannable(block, prefix)
+                        val basePaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+                            textSize = (block.runs.firstOrNull()?.fontSizeSp ?: 12f)
+                            color = android.graphics.Color.rgb(17, 24, 39)
+                        }
+
+                        var charOffset = 0
+                        var isFirstChunk = true
+                        while (charOffset < fullSpannable.length || (fullSpannable.isEmpty() && isFirstChunk)) {
+                            val activeColOriginX = marginL + curColumn * (colWidth + colGap)
+                            val activeParaX = activeColOriginX + effIndentL
+                            val remaining = if (fullSpannable.isEmpty()) "" else fullSpannable.subSequence(charOffset, fullSpannable.length)
+                            val overlappingBox = activeFloatingBoxes.firstOrNull { box ->
+                                paraStartY < box.bottom && (paraStartY + 14f) > box.top
+                            }
+                            if (overlappingBox != null) {
+                                if (overlappingBox.wrapMode.equals("wrapTopAndBottom", ignoreCase = true)) {
+                                    paraStartY = max(paraStartY, overlappingBox.bottom)
+                                    continue
+                                }
+                                val leftSpace = overlappingBox.left - activeParaX
+                                val rightSpace = (activeParaX + paraW) - overlappingBox.right
+                                val (bandX, bandW) = when {
+                                    leftSpace >= rightSpace && leftSpace >= 48f -> activeParaX to leftSpace
+                                    rightSpace >= 48f -> overlappingBox.right to rightSpace
+                                    else -> {
+                                        paraStartY = max(paraStartY, overlappingBox.bottom)
+                                        continue
+                                    }
+                                }
+                                if (paraStartY + 14f > bodyBottomY && (currentElements.isNotEmpty() || curColumn > 0)) {
+                                    advanceColumnOrPage()
+                                    paraStartY = bodyTopY
+                                    continue
+                                }
+                                val bandLayout = buildStaticLayout(
+                                    remaining,
+                                    basePaint,
+                                    bandW.roundToInt().coerceAtLeast(24),
+                                    block.alignment,
+                                    block.lineSpacingMultiplier
+                                )
+                                val maxBandBottom = minOf(overlappingBox.bottom, bodyBottomY)
+                                val availBandH = (maxBandBottom - paraStartY).coerceAtLeast(12f)
+                                var fitLines = 0
+                                while (fitLines < bandLayout.lineCount) {
+                                    if (bandLayout.getLineBottom(fitLines) > availBandH && fitLines > 0) break
+                                    fitLines++
+                                }
+                                if (fitLines == 0 && bandLayout.lineCount > 0) fitLines = 1
+                                val consumedEnd = if (fitLines >= bandLayout.lineCount) {
+                                    remaining.length
+                                } else {
+                                    bandLayout.getLineEnd(fitLines - 1)
+                                }
+                                val chunkSlice = remaining.subSequence(0, consumedEnd)
+                                val chunkLayout = if (consumedEnd == remaining.length) {
+                                    bandLayout
+                                } else {
+                                    buildStaticLayout(
+                                        chunkSlice,
+                                        basePaint,
+                                        bandW.roundToInt().coerceAtLeast(24),
+                                        block.alignment,
+                                        block.lineSpacingMultiplier
+                                    )
+                                }
+                                val chunkH = chunkLayout.height.toFloat().coerceAtLeast(12f)
+                                currentElements.add(
+                                    LaidOutElement.Paragraph(
+                                        block = block,
+                                        prefix = if (isFirstChunk) prefix else "",
+                                        xPt = bandX,
+                                        yPt = paraStartY,
+                                        widthPt = bandW,
+                                        heightPt = chunkH,
+                                        staticLayout = chunkLayout,
+                                        backgroundColorArgb = block.backgroundColorArgb
+                                    )
+                                )
+                                charOffset += consumedEnd
+                                isFirstChunk = false
+                                if (charOffset < fullSpannable.length) {
+                                    paraStartY = max(paraStartY + chunkH, overlappingBox.bottom)
+                                    if (paraStartY >= bodyBottomY) {
+                                        advanceColumnOrPage()
+                                        paraStartY = bodyTopY
+                                    }
+                                } else {
+                                    cursorY = paraStartY + chunkH + spaceAfter
+                                    break
+                                }
+                            } else {
+                                val measuredLayout = buildStaticLayout(
+                                    remaining,
+                                    basePaint,
+                                    paraW.roundToInt().coerceAtLeast(24),
+                                    block.alignment,
+                                    block.lineSpacingMultiplier
+                                )
+                                val measuredH = measuredLayout.height.toFloat().coerceAtLeast(12f)
+                                if (paraStartY + measuredH > bodyBottomY && (currentElements.isNotEmpty() || curColumn > 0) && measuredH <= bodyHeight) {
+                                    advanceColumnOrPage()
+                                    paraStartY = bodyTopY
+                                }
+                                val placedParaX = marginL + curColumn * (colWidth + colGap) + effIndentL
+                                if (paraStartY + measuredH > bodyBottomY && measuredLayout.lineCount > 1) {
+                                    var lineStart = 0
+                                    var curSplitY = paraStartY
+                                    while (lineStart < measuredLayout.lineCount) {
+                                        val availH = (bodyBottomY - curSplitY).coerceAtLeast(24f)
+                                        var lineEnd = lineStart
+                                        val topOff = measuredLayout.getLineTop(lineStart)
+                                        while (lineEnd < measuredLayout.lineCount) {
+                                            if (measuredLayout.getLineBottom(lineEnd) - topOff > availH && lineEnd > lineStart) break
+                                            lineEnd++
+                                        }
+                                        if (lineEnd == lineStart) lineEnd = lineStart + 1
+                                        val cs = measuredLayout.getLineStart(lineStart)
+                                        val ce = measuredLayout.getLineEnd(lineEnd - 1)
+                                        val subSlice = remaining.subSequence(cs, ce)
+                                        val subLayout = buildStaticLayout(
+                                            subSlice,
+                                            basePaint,
+                                            paraW.roundToInt().coerceAtLeast(24),
+                                            block.alignment,
+                                            block.lineSpacingMultiplier
+                                        )
+                                        val subH = subLayout.height.toFloat().coerceAtLeast(12f)
+                                        if (lineStart > 0) advanceColumnOrPage()
+                                        val splitX = marginL + curColumn * (colWidth + colGap) + effIndentL
+                                        currentElements.add(
+                                            LaidOutElement.Paragraph(
+                                                block = block,
+                                                prefix = if (isFirstChunk && lineStart == 0) prefix else "",
+                                                xPt = splitX,
+                                                yPt = curSplitY,
+                                                widthPt = paraW,
+                                                heightPt = subH,
+                                                staticLayout = subLayout,
+                                                backgroundColorArgb = block.backgroundColorArgb
+                                            )
+                                        )
+                                        cursorY = curSplitY + subH + (if (lineEnd >= measuredLayout.lineCount) spaceAfter else 0f)
+                                        lineStart = lineEnd
+                                        curSplitY = bodyTopY
+                                    }
+                                } else {
+                                    currentElements.add(
+                                        LaidOutElement.Paragraph(
+                                            block = block,
+                                            prefix = if (isFirstChunk) prefix else "",
+                                            xPt = placedParaX,
+                                            yPt = paraStartY,
+                                            widthPt = paraW,
+                                            heightPt = measuredH,
+                                            staticLayout = measuredLayout,
+                                            backgroundColorArgb = block.backgroundColorArgb
+                                        )
+                                    )
+                                    cursorY = paraStartY + measuredH + spaceAfter
+                                }
+                                break
+                            }
+                        }
+
+                        val txt = block.plainText()
+                        if (txt.isNotEmpty()) {
+                            if (currentSearchText.isNotEmpty()) currentSearchText.append('\n')
+                            currentSearchText.append(txt)
+                        }
+                    }
+
+                    is WordBlock.Image -> {
+                        numberedIndex = 1
+                        val maxW = if (block.positionType == WordImagePositionType.FLOATING) contentW else colWidth
+                        val maxH = (bodyHeight * 0.92f).coerceAtLeast(80f)
+                        val rawW = block.widthPt.coerceAtLeast(12f)
+                        val rawH = block.heightPt.coerceAtLeast(12f)
+                        val scale = minOf(1f, maxW / rawW, maxH / rawH)
+                        val targetW = rawW * scale
+                        val targetH = rawH * scale
+
+                        if (block.positionType == WordImagePositionType.FLOATING) {
+                            val anchorBaseX = if (block.relativeFromH.equals("page", ignoreCase = true)) 0f else marginL
+                            val imgX = (anchorBaseX + block.anchorOffsetXPt).coerceIn(8f, (pageW - targetW - 8f).coerceAtLeast(8f))
+                            val anchorBaseY = when {
+                                block.relativeFromV.equals("page", ignoreCase = true) -> 0f
+                                block.relativeFromV.equals("paragraph", ignoreCase = true) ||
+                                    block.relativeFromV.equals("line", ignoreCase = true) -> cursorY
+                                else -> bodyTopY
+                            }
+                            val imgY = (anchorBaseY + block.anchorOffsetYPt).coerceIn(8f, (pageH - targetH - 8f).coerceAtLeast(8f))
+                            currentElements.add(LaidOutElement.Image(block, imgX, imgY, targetW, targetH))
+                            when {
+                                block.wrapMode.equals("wrapNone", ignoreCase = true) -> Unit
+                                block.wrapMode.equals("wrapTopAndBottom", ignoreCase = true) -> {
+                                    cursorY = max(cursorY, imgY + targetH + 6f)
+                                    activeFloatingBoxes.add(
+                                        FloatingBox(imgX, imgY, imgX + targetW, imgY + targetH + 6f, block.wrapMode)
+                                    )
+                                }
+                                else -> {
+                                    val wrapGap = if (
+                                        block.wrapMode.equals("wrapTight", ignoreCase = true) ||
+                                        block.wrapMode.equals("wrapThrough", ignoreCase = true)
+                                    ) 4f else 8f
+                                    activeFloatingBoxes.add(
+                                        FloatingBox(
+                                            left = imgX - wrapGap,
+                                            top = imgY - wrapGap,
+                                            right = imgX + targetW + wrapGap,
+                                            bottom = imgY + targetH + wrapGap,
+                                            wrapMode = block.wrapMode
+                                        )
+                                    )
+                                }
+                            }
+                        } else {
+                            if (cursorY + targetH > bodyBottomY && (currentElements.isNotEmpty() || curColumn > 0)) {
+                                advanceColumnOrPage()
+                            }
+                            val imgOriginX = marginL + curColumn * (colWidth + colGap)
+                            val imgX = when (block.alignment) {
+                                WordAlignment.CENTER -> imgOriginX + (colWidth - targetW) / 2f
+                                WordAlignment.RIGHT -> imgOriginX + colWidth - targetW
+                                else -> imgOriginX
+                            }
+                            currentElements.add(LaidOutElement.Image(block, imgX, cursorY, targetW, targetH))
+                            cursorY += targetH + 8f
+                        }
+                    }
+
+                    is WordBlock.Table -> {
+                        numberedIndex = 1
+                        if (curColumn > 0) flushPage()
+                        val laidOutTables = layoutTableWithPageBreaks(
+                            table = block,
+                            xPt = marginL,
+                            contentWidthPt = contentW,
+                            startY = cursorY,
+                            bodyTopY = bodyTopY,
+                            bodyBottomY = bodyBottomY,
+                            isPageEmpty = currentElements.isEmpty()
+                        )
+                        laidOutTables.forEachIndexed { idx, tbl ->
+                            if (idx > 0 || (tbl.yPt == bodyTopY && currentElements.isNotEmpty() && cursorY > bodyTopY)) {
+                                if (currentElements.isNotEmpty()) flushPage()
+                            }
+                            currentElements.add(tbl)
+                            cursorY = tbl.yPt + tbl.heightPt + 8f
+                        }
+                        block.rows.forEach { row ->
+                            row.cells.forEach { cell ->
+                                cell.paragraphs.forEach { cp ->
+                                    val t = cp.plainText()
+                                    if (t.isNotEmpty()) {
+                                        if (currentSearchText.isNotEmpty()) currentSearchText.append('\n')
+                                        currentSearchText.append(t)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (currentElements.isNotEmpty() || pages.isEmpty()) {
+            flushPage()
+        }
+
+        return WordLayoutResult(
+            pages = pages,
+            pageWidthPt = firstMetrics.pageW,
+            pageHeightPt = firstMetrics.pageH,
+            marginLeftPt = firstMetrics.marginL,
+            marginRightPt = firstMetrics.marginR,
+            marginTopPt = firstMetrics.marginT,
+            marginBottomPt = firstMetrics.marginB,
+            headerElements = firstMetrics.headerElements,
+            footerElements = firstMetrics.footerElements,
+            headerTopPt = firstMetrics.headerTopPt,
+            footerTopPt = firstMetrics.footerTopPt,
+            watermarkText = doc.watermarkText,
+            pageBorderColorArgb = firstMetrics.props.pageBorderColorArgb,
+            outline = outlineEntries
+        )
+    }
+
+    private fun extractHyperlinks(
+        para: LaidOutElement.Paragraph,
+        out: MutableList<LaidOutHyperlink>
+    ) {
+        val spanned = para.staticLayout.text as? Spanned ?: return
+        val spans = spanned.getSpans(0, spanned.length, URLSpan::class.java)
+        if (spans.isEmpty()) return
+        for (span in spans) {
+            val url = span.url ?: continue
+            val s = spanned.getSpanStart(span).coerceIn(0, spanned.length)
+            val e = spanned.getSpanEnd(span).coerceIn(s, spanned.length)
+            if (e <= s) continue
+            val startLine = para.staticLayout.getLineForOffset(s)
+            val endLine = para.staticLayout.getLineForOffset((e - 1).coerceAtLeast(s))
+            for (line in startLine..endLine) {
+                val ls = kotlin.math.max(s, para.staticLayout.getLineStart(line))
+                val le = kotlin.math.min(e, para.staticLayout.getLineEnd(line))
+                val left = para.staticLayout.getPrimaryHorizontal(ls)
+                val right = if (le >= para.staticLayout.getLineEnd(line)) {
+                    para.staticLayout.getLineRight(line)
+                } else {
+                    para.staticLayout.getPrimaryHorizontal(le)
+                }
+                val top = para.staticLayout.getLineTop(line).toFloat()
+                val bottom = para.staticLayout.getLineBottom(line).toFloat()
+                val minX = kotlin.math.min(left, right)
+                val w = (kotlin.math.max(left, right) - minX).coerceAtLeast(16f)
+                out.add(
+                    LaidOutHyperlink(
+                        xPt = para.xPt + minX,
+                        yPt = para.yPt + top,
+                        widthPt = w,
+                        heightPt = (bottom - top).coerceAtLeast(12f),
+                        url = url
+                    )
+                )
+            }
+        }
+    }
+
+    internal fun measureParagraph(
+        block: WordBlock.Paragraph,
+        prefix: String,
+        xPt: Float,
+        yPt: Float,
+        maxWidthPt: Float
+    ): LaidOutElement.Paragraph {
+        val widthPx = maxWidthPt.roundToInt().coerceAtLeast(24)
+        val spannable = buildSpannable(block, prefix)
+        val basePaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+            textSize = (block.runs.firstOrNull()?.fontSizeSp ?: 12f)
+            color = Color.rgb(17, 24, 39)
+        }
+        val layout = buildStaticLayout(spannable, basePaint, widthPx, block.alignment, block.lineSpacingMultiplier)
+        val heightPt = layout.height.toFloat().coerceAtLeast(12f)
+        return LaidOutElement.Paragraph(
+            block = block,
+            prefix = prefix,
+            xPt = xPt,
+            yPt = yPt,
+            widthPt = maxWidthPt,
+            heightPt = heightPt,
+            staticLayout = layout,
+            backgroundColorArgb = block.backgroundColorArgb
+        )
+    }
+
+    private fun splitTallParagraph(
+        block: WordBlock.Paragraph,
+        prefix: String,
+        xPt: Float,
+        startY: Float,
+        widthPt: Float,
+        bodyTopY: Float,
+        bodyBottomY: Float
+    ): List<LaidOutElement.Paragraph> {
+        val widthPx = widthPt.roundToInt().coerceAtLeast(24)
+        val fullSpannable = buildSpannable(block, prefix)
+        val basePaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+            textSize = (block.runs.firstOrNull()?.fontSizeSp ?: 12f)
+            color = Color.rgb(17, 24, 39)
+        }
+        val fullLayout = buildStaticLayout(fullSpannable, basePaint, widthPx, block.alignment, block.lineSpacingMultiplier)
+        val result = mutableListOf<LaidOutElement.Paragraph>()
+        var lineStart = 0
+        var curY = startY
+        while (lineStart < fullLayout.lineCount) {
+            val availH = (bodyBottomY - curY).coerceAtLeast(24f)
+            var lineEnd = lineStart
+            val topOffset = fullLayout.getLineTop(lineStart)
+            while (lineEnd < fullLayout.lineCount) {
+                val lineBottom = fullLayout.getLineBottom(lineEnd) - topOffset
+                if (lineBottom > availH && lineEnd > lineStart) break
+                lineEnd++
+            }
+            if (lineEnd == lineStart) lineEnd = lineStart + 1
+            val charStart = fullLayout.getLineStart(lineStart)
+            val charEnd = fullLayout.getLineEnd(lineEnd - 1)
+            val slice = fullSpannable.subSequence(charStart, charEnd)
+            val subLayout = buildStaticLayout(slice, basePaint, widthPx, block.alignment, block.lineSpacingMultiplier)
+            result.add(
+                LaidOutElement.Paragraph(
+                    block = block,
+                    prefix = if (lineStart == 0) prefix else "",
+                    xPt = xPt,
+                    yPt = curY,
+                    widthPt = widthPt,
+                    heightPt = subLayout.height.toFloat().coerceAtLeast(12f),
+                    staticLayout = subLayout,
+                    backgroundColorArgb = block.backgroundColorArgb
+                )
+            )
+            lineStart = lineEnd
+            curY = bodyTopY
+        }
+        return result
+    }
+
+    private fun buildStaticLayout(
+        text: CharSequence,
+        paint: TextPaint,
+        widthPx: Int,
+        alignment: WordAlignment,
+        lineSpacingMult: Float
+    ): StaticLayout {
+        val layoutAlign = when (alignment) {
+            WordAlignment.CENTER -> Layout.Alignment.ALIGN_CENTER
+            WordAlignment.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_NORMAL
+        }
+        return StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx)
+            .setAlignment(layoutAlign)
+            .setLineSpacing(0f, lineSpacingMult.coerceIn(0.85f, 2.5f))
+            .setIncludePad(false)
+            .apply {
+                if (alignment == WordAlignment.JUSTIFY) {
+                    setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+                }
+            }
+            .build()
+    }
+
+    private fun buildSpannable(block: WordBlock.Paragraph, prefix: String): SpannableStringBuilder {
+        val sb = SpannableStringBuilder()
+        if (prefix.isNotEmpty()) {
+            val start = sb.length
+            sb.append(prefix)
+            val firstSize = block.runs.firstOrNull()?.fontSizeSp ?: 12f
+            sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(AbsoluteSizeSpan(firstSize.roundToInt().coerceAtLeast(8), false), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(ForegroundColorSpan(Color.rgb(17, 24, 39)), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        for (run in block.runs) {
+            if (run.text.isEmpty()) continue
+            val start = sb.length
+            sb.append(run.text)
+            val end = sb.length
+
+            val sizePt = when {
+                run.isSuperscript || run.isSubscript -> run.fontSizeSp * 0.72f
+                else -> run.fontSizeSp
+            }
+            sb.setSpan(AbsoluteSizeSpan(sizePt.roundToInt().coerceAtLeast(6), false), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+
+            val bold = run.isBold || block.headingLevel in 1..3
+            val style = when {
+                bold && run.isItalic -> Typeface.BOLD_ITALIC
+                bold -> Typeface.BOLD
+                run.isItalic -> Typeface.ITALIC
+                else -> Typeface.NORMAL
+            }
+            val tf = resolveTypeface(run.fontFamily, run.fontName, style)
+            sb.setSpan(CustomTypefaceSpan(tf), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+
+            val fg = (run.colorArgb and 0xFFFFFFFFL).toInt()
+            sb.setSpan(ForegroundColorSpan(fg), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+
+            val bg = run.highlightColorArgb ?: run.backgroundColorArgb
+            if (bg != null) {
+                sb.setSpan(BackgroundColorSpan((bg and 0xFFFFFFFFL).toInt()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (run.isUnderline || run.isHyperlink) {
+                sb.setSpan(UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (run.isHyperlink && !run.hyperlinkUrl.isNullOrBlank()) {
+                sb.setSpan(URLSpan(run.hyperlinkUrl), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (run.isStrikethrough) {
+                sb.setSpan(StrikethroughSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (run.isSuperscript) {
+                sb.setSpan(SuperscriptSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            } else if (run.isSubscript) {
+                sb.setSpan(SubscriptSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (run.letterSpacingSp != null && run.letterSpacingSp != 0f) {
+                val factor = (1f + run.letterSpacingSp / run.fontSizeSp.coerceAtLeast(8f)).coerceIn(0.85f, 1.5f)
+                sb.setSpan(RelativeSizeSpan(1f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                sb.setSpan(LetterSpacingSpan(run.letterSpacingSp / run.fontSizeSp.coerceAtLeast(8f)), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (factor < 0f) Unit // no-op
+            }
+        }
+        if (block.firstLineIndentPt != 0f && sb.isNotEmpty()) {
+            sb.setSpan(
+                LeadingMarginSpan.Standard(block.firstLineIndentPt.roundToInt(), 0),
+                0,
+                sb.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        return sb
+    }
+
+    private fun resolveTypeface(family: String, fontName: String, style: Int): Typeface {
+        val base = when {
+            fontName.contains("Times", ignoreCase = true) ||
+                fontName.contains("Georgia", ignoreCase = true) ||
+                fontName.contains("Cambria", ignoreCase = true) ||
+                fontName.contains("Garamond", ignoreCase = true) ||
+                family.equals("Serif", ignoreCase = true) -> Typeface.SERIF
+            fontName.contains("Courier", ignoreCase = true) ||
+                fontName.contains("Consolas", ignoreCase = true) ||
+                family.equals("Mono", ignoreCase = true) -> Typeface.MONOSPACE
+            else -> Typeface.SANS_SERIF
+        }
+        return Typeface.create(base, style)
+    }
+
+    private class CustomTypefaceSpan(private val tf: Typeface) : MetricAffectingSpan() {
+        override fun updateDrawState(tp: TextPaint) {
+            tp.typeface = tf
+        }
+
+        override fun updateMeasureState(tp: TextPaint) {
+            tp.typeface = tf
+        }
+    }
+
+    private class LetterSpacingSpan(private val letterSpacingEm: Float) : MetricAffectingSpan() {
+        override fun updateDrawState(tp: TextPaint) {
+            tp.letterSpacing = letterSpacingEm
+        }
+
+        override fun updateMeasureState(tp: TextPaint) {
+            tp.letterSpacing = letterSpacingEm
+        }
+    }
+
+    private fun layoutTableWithPageBreaks(
+        table: WordBlock.Table,
+        xPt: Float,
+        contentWidthPt: Float,
+        startY: Float,
+        bodyTopY: Float,
+        bodyBottomY: Float,
+        isPageEmpty: Boolean
+    ): List<LaidOutElement.Table> {
+        if (table.rows.isEmpty()) return emptyList()
+        val numCols = table.rows.maxOf { row -> row.cells.sumOf { it.gridSpan.coerceAtLeast(1) } }.coerceAtLeast(1)
+        val cellSpacing = table.cellSpacingPt.coerceIn(0f, 16f)
+        val totalSpacingW = cellSpacing * (numCols + 1)
+        val availableWidth = (contentWidthPt - table.indentLeftPt.coerceAtLeast(0f) - totalSpacingW).coerceAtLeast(48f)
+
+        // Preserve original column widths (tblGrid -> cell tcW -> equal fallback); only scale down if wider than availableWidth
+        val rawWidths = if (table.columnWidthsPt.size >= numCols) {
+            table.columnWidthsPt.take(numCols).map { it.coerceAtLeast(16f) }
+        } else {
+            val inferred = MutableList(numCols) { 0f }
+            table.rows.forEach { row ->
+                var ci = 0
+                row.cells.forEach { c ->
+                    if (c.gridSpan == 1 && ci < numCols && c.widthPt != null && inferred[ci] == 0f) {
+                        inferred[ci] = c.widthPt.coerceAtLeast(16f)
+                    }
+                    ci += c.gridSpan.coerceAtLeast(1)
+                }
+            }
+            if (inferred.all { it > 0f }) inferred else List(numCols) { availableWidth / numCols }
+        }
+        val rawSum = rawWidths.sum().coerceAtLeast(1f)
+        val scale = if (rawSum > availableWidth) availableWidth / rawSum else 1f
+        val colWidths = rawWidths.map { it * scale }
+        val tableWidth = (colWidths.sum() + totalSpacingW).coerceAtMost(contentWidthPt)
+
+        val tableOriginX = when (table.alignment) {
+            WordAlignment.CENTER -> xPt + ((contentWidthPt - tableWidth) / 2f).coerceAtLeast(0f)
+            WordAlignment.RIGHT -> xPt + (contentWidthPt - tableWidth).coerceAtLeast(0f)
+            else -> xPt + table.indentLeftPt.coerceIn(0f, (contentWidthPt - tableWidth).coerceAtLeast(0f))
+        }
+
+        // Pre-measure every row and cell (including custom padding and nested tables)
+        data class MeasuredCell(
+            val cell: TableCell,
+            val colIndex: Int,
+            val colSpan: Int,
+            val widthPt: Float,
+            val padL: Float,
+            val padR: Float,
+            val padT: Float,
+            val padB: Float,
+            val contentHeightPt: Float,
+            val layouts: List<Pair<WordBlock.Paragraph, StaticLayout>>,
+            val nestedTables: List<LaidOutElement.Table>
+        )
+
+        val rowMeasuredCells = mutableListOf<List<MeasuredCell>>()
+        val rowHeights = mutableListOf<Float>()
+
+        for (row in table.rows) {
+            val mCells = mutableListOf<MeasuredCell>()
+            var colIdx = 0
+            var maxRowH = (row.minHeightPt ?: 20f).coerceAtLeast(18f)
+            for (cell in row.cells) {
+                val span = cell.gridSpan.coerceAtLeast(1)
+                val endCol = (colIdx + span).coerceAtMost(numCols)
+                val spanCount = (endCol - colIdx).coerceAtLeast(1)
+                val cellW = ((colIdx until endCol).sumOf { colWidths[it].toDouble() }.toFloat() +
+                    cellSpacing * (spanCount - 1)).coerceAtLeast(16f)
+                val padL = cell.paddingLeftPt ?: table.defaultCellPaddingH
+                val padR = cell.paddingRightPt ?: table.defaultCellPaddingH
+                val padT = cell.paddingTopPt ?: table.defaultCellPaddingV
+                val padB = cell.paddingBottomPt ?: table.defaultCellPaddingV
+                val textW = (cellW - padL - padR).roundToInt().coerceAtLeast(12)
+
+                val cellLayouts = mutableListOf<Pair<WordBlock.Paragraph, StaticLayout>>()
+                var h = padT
+                cell.paragraphs.forEachIndexed { pIdx, p ->
+                    val sp = buildSpannable(p, "")
+                    val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+                        textSize = p.runs.firstOrNull()?.fontSizeSp ?: 11f
+                        color = Color.rgb(17, 24, 39)
+                    }
+                    val sl = buildStaticLayout(sp, paint, textW, p.alignment, p.lineSpacingMultiplier)
+                    cellLayouts.add(p to sl)
+                    h += sl.height.toFloat() + if (pIdx < cell.paragraphs.lastIndex) p.spaceAfterPt.coerceAtMost(4f) else 0f
+                }
+
+                val laidOutNested = mutableListOf<LaidOutElement.Table>()
+                val nestedAvailW = (cellW - padL - padR).coerceAtLeast(16f)
+                cell.nestedTables.forEach { nestedTbl ->
+                    if (cellLayouts.isNotEmpty() || laidOutNested.isNotEmpty()) h += 3f
+                    val nestedList = layoutTableWithPageBreaks(
+                        table = nestedTbl,
+                        xPt = 0f,
+                        contentWidthPt = nestedAvailW,
+                        startY = h,
+                        bodyTopY = 0f,
+                        bodyBottomY = 10_000f,
+                        isPageEmpty = true
+                    )
+                    nestedList.forEach { nt ->
+                        laidOutNested.add(nt)
+                        h = nt.yPt + nt.heightPt
+                    }
+                }
+                h += padB
+
+                if (cell.verticalMerge != "continue") {
+                    maxRowH = max(maxRowH, h)
+                }
+                mCells.add(
+                    MeasuredCell(
+                        cell = cell,
+                        colIndex = colIdx,
+                        colSpan = spanCount,
+                        widthPt = cellW,
+                        padL = padL,
+                        padR = padR,
+                        padT = padT,
+                        padB = padB,
+                        contentHeightPt = h,
+                        layouts = cellLayouts,
+                        nestedTables = laidOutNested
+                    )
+                )
+                colIdx = endCol
+            }
+            rowMeasuredCells.add(mCells)
+            rowHeights.add(maxRowH)
+        }
+
+        // Consecutive leading rows marked w:tblHeader repeat on every continuation page
+        val repeatHeaderIndices = mutableListOf<Int>()
+        for (idx in table.rows.indices) {
+            if (table.rows[idx].repeatOnNewPage) {
+                repeatHeaderIndices.add(idx)
+            } else break
+        }
+        val repeatHeadersHeight = repeatHeaderIndices.sumOf { rowHeights[it].toDouble() }.toFloat()
+
+        fun buildRowCells(
+            rowList: List<Int>,
+            startRowY: Float
+        ): List<LaidOutTableCell> {
+            val builtCells = mutableListOf<LaidOutTableCell>()
+            var yOff = startRowY + cellSpacing
+            for (pos in rowList.indices) {
+                val r = rowList[pos]
+                val rh = rowHeights[r]
+                val mCells = rowMeasuredCells[r]
+                for (mc in mCells) {
+                    if (mc.cell.verticalMerge == "continue") continue
+                    var rSpan = 1
+                    var spannedH = rh
+                    if (mc.cell.verticalMerge == "restart") {
+                        var nextPos = pos + 1
+                        while (nextPos < rowList.size) {
+                            val nextR = rowList[nextPos]
+                            val match = rowMeasuredCells[nextR].firstOrNull { it.colIndex == mc.colIndex }
+                            if (match != null && match.cell.verticalMerge == "continue") {
+                                rSpan++
+                                spannedH += rowHeights[nextR] + cellSpacing
+                                nextPos++
+                            } else break
+                        }
+                    }
+
+                    val cellX = tableOriginX + cellSpacing * (mc.colIndex + 1) +
+                        (0 until mc.colIndex).sumOf { colWidths[it].toDouble() }.toFloat()
+                    val innerContentH = (mc.contentHeightPt - mc.padT - mc.padB).coerceAtLeast(0f)
+                    val extraV = (spannedH - mc.padT - mc.padB - innerContentH).coerceAtLeast(0f)
+                    var py = when (mc.cell.verticalAlignment) {
+                        WordVerticalAlignment.CENTER -> mc.padT + extraV / 2f
+                        WordVerticalAlignment.BOTTOM -> mc.padT + extraV
+                        WordVerticalAlignment.TOP -> mc.padT
+                    }
+                    val cellParas = mutableListOf<LaidOutCellParagraph>()
+                    mc.layouts.forEachIndexed { pIdx, (p, sl) ->
+                        val ph = sl.height.toFloat()
+                        cellParas.add(LaidOutCellParagraph(p, sl, py, ph))
+                        py += ph + if (pIdx < mc.layouts.lastIndex) p.spaceAfterPt.coerceAtMost(4f) else 0f
+                    }
+
+                    val positionedNested = mc.nestedTables.map { nt ->
+                        val dy = yOff + (py - mc.contentHeightPt + mc.padB + mc.padT)
+                        shiftTableCoords(nt, dx = cellX + mc.padL, dy = yOff)
+                    }
+
+                    val defaultBg = if (r == 0 && table.rows[r].isHeader && mc.cell.backgroundColorArgb == null) {
+                        0xFFF3F4F6L
+                    } else mc.cell.backgroundColorArgb
+
+                    builtCells.add(
+                        LaidOutTableCell(
+                            cell = mc.cell,
+                            rowIndex = r,
+                            colIndex = mc.colIndex,
+                            colSpan = mc.colSpan,
+                            rowSpan = rSpan,
+                            xPt = cellX,
+                            yPt = yOff,
+                            widthPt = mc.widthPt,
+                            heightPt = spannedH,
+                            paragraphs = cellParas,
+                            backgroundColorArgb = defaultBg,
+                            borderColorArgb = mc.cell.borderColorArgb ?: table.borderColorArgb ?: 0xFFD1D5DBL,
+                            borderWidthPt = mc.cell.borderWidthPt ?: table.borderWidthPt ?: 0.75f,
+                            hasBorders = table.hasBorders,
+                            paddingLeftPt = mc.padL,
+                            paddingRightPt = mc.padR,
+                            nestedTables = positionedNested,
+                            borders = mc.cell.borders,
+                            borderStyle = table.borderStyle
+                        )
+                    )
+                }
+                yOff += rh + cellSpacing
+            }
+            return builtCells
+        }
+
+        // Split rows across pages
+        val resultTables = mutableListOf<LaidOutElement.Table>()
+        var curY = startY
+        var rowStart = 0
+        val pageBodyHeight = (bodyBottomY - bodyTopY).coerceAtLeast(48f)
+
+        while (rowStart < table.rows.size) {
+            val isContinuation = rowStart > 0 && repeatHeaderIndices.isNotEmpty() && rowStart > repeatHeaderIndices.last()
+            val headerReserve = if (isContinuation && repeatHeadersHeight < pageBodyHeight * 0.6f) repeatHeadersHeight else 0f
+            val firstRowH = rowHeights[rowStart] + cellSpacing * 2
+
+            if (curY + headerReserve + firstRowH > bodyBottomY && (!isPageEmpty || resultTables.isNotEmpty())) {
+                curY = bodyTopY
+            }
+
+            // Handle a single row taller than the entire available page height by splitting cell text across pages
+            if (rowHeights[rowStart] > pageBodyHeight) {
+                val tallSlices = splitTallTableRow(
+                    table = table,
+                    rowIndex = rowStart,
+                    mCells = rowMeasuredCells[rowStart],
+                    colWidths = colWidths,
+                    cellSpacing = cellSpacing,
+                    tableOriginX = tableOriginX,
+                    tableWidth = tableWidth,
+                    startY = curY,
+                    bodyTopY = bodyTopY,
+                    bodyBottomY = bodyBottomY
+                )
+                resultTables.addAll(tallSlices)
+                rowStart++
+                curY = bodyTopY
+                continue
+            }
+
+            var rowEnd = rowStart
+            var accH = headerReserve + cellSpacing
+            while (rowEnd < table.rows.size) {
+                val rh = rowHeights[rowEnd] + cellSpacing
+                if (curY + accH + rh > bodyBottomY && rowEnd > rowStart) break
+                accH += rh
+                rowEnd++
+            }
+            if (rowEnd == rowStart) {
+                accH += rowHeights[rowStart] + cellSpacing
+                rowEnd = rowStart + 1
+            }
+
+            val pageRowIndices = buildList {
+                if (headerReserve > 0f) addAll(repeatHeaderIndices)
+                for (r in rowStart until rowEnd) add(r)
+            }
+            val builtCells = buildRowCells(pageRowIndices, curY)
+            resultTables.add(
+                LaidOutElement.Table(
+                    block = table,
+                    xPt = tableOriginX,
+                    yPt = curY,
+                    widthPt = tableWidth,
+                    heightPt = accH,
+                    cells = builtCells
+                )
+            )
+            rowStart = rowEnd
+            curY = bodyTopY
+        }
+
+        return resultTables
+    }
+
+    private fun shiftTableCoords(tbl: LaidOutElement.Table, dx: Float, dy: Float): LaidOutElement.Table {
+        return tbl.copy(
+            xPt = tbl.xPt + dx,
+            yPt = tbl.yPt + dy,
+            cells = tbl.cells.map { c ->
+                c.copy(
+                    xPt = c.xPt + dx,
+                    yPt = c.yPt + dy,
+                    nestedTables = c.nestedTables.map { shiftTableCoords(it, dx, dy) }
+                )
+            }
+        )
+    }
+
+    private fun splitTallTableRow(
+        table: WordBlock.Table,
+        rowIndex: Int,
+        mCells: List<Any>,
+        colWidths: List<Float>,
+        cellSpacing: Float,
+        tableOriginX: Float,
+        tableWidth: Float,
+        startY: Float,
+        bodyTopY: Float,
+        bodyBottomY: Float
+    ): List<LaidOutElement.Table> {
+        val row = table.rows[rowIndex]
+        val slices = mutableListOf<LaidOutElement.Table>()
+        val paraCursors = IntArray(row.cells.size) { 0 }
+        var curY = startY
+
+        while (true) {
+            val availH = (bodyBottomY - curY - cellSpacing * 2).coerceAtLeast(36f)
+            var anyRemaining = false
+            val builtCells = mutableListOf<LaidOutTableCell>()
+            var sliceMaxH = 24f
+            var colIdx = 0
+
+            row.cells.forEachIndexed { cellIdx, cell ->
+                val span = cell.gridSpan.coerceAtLeast(1)
+                val endCol = (colIdx + span).coerceAtMost(colWidths.size)
+                val spanCount = (endCol - colIdx).coerceAtLeast(1)
+                val cellW = ((colIdx until endCol).sumOf { colWidths[it].toDouble() }.toFloat() +
+                    cellSpacing * (spanCount - 1)).coerceAtLeast(16f)
+                val padL = cell.paddingLeftPt ?: table.defaultCellPaddingH
+                val padR = cell.paddingRightPt ?: table.defaultCellPaddingH
+                val padT = cell.paddingTopPt ?: table.defaultCellPaddingV
+                val padB = cell.paddingBottomPt ?: table.defaultCellPaddingV
+                val textW = (cellW - padL - padR).roundToInt().coerceAtLeast(12)
+
+                val cellParas = mutableListOf<LaidOutCellParagraph>()
+                var py = padT
+                var pIdx = paraCursors[cellIdx]
+                while (pIdx < cell.paragraphs.size) {
+                    val p = cell.paragraphs[pIdx]
+                    val sp = buildSpannable(p, "")
+                    val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+                        textSize = p.runs.firstOrNull()?.fontSizeSp ?: 11f
+                        color = Color.rgb(17, 24, 39)
+                    }
+                    val sl = buildStaticLayout(sp, paint, textW, p.alignment, p.lineSpacingMultiplier)
+                    val ph = sl.height.toFloat()
+                    if (py + ph + padB > availH && cellParas.isNotEmpty()) {
+                        anyRemaining = true
+                        break
+                    }
+                    cellParas.add(LaidOutCellParagraph(p, sl, py, ph))
+                    py += ph + p.spaceAfterPt.coerceAtMost(4f)
+                    pIdx++
+                }
+                paraCursors[cellIdx] = pIdx
+                if (pIdx < cell.paragraphs.size) anyRemaining = true
+
+                sliceMaxH = max(sliceMaxH, (py + padB).coerceAtMost(availH))
+                val cellX = tableOriginX + cellSpacing * (colIdx + 1) +
+                    (0 until colIdx).sumOf { colWidths[it].toDouble() }.toFloat()
+                builtCells.add(
+                    LaidOutTableCell(
+                        cell = cell,
+                        rowIndex = rowIndex,
+                        colIndex = colIdx,
+                        colSpan = spanCount,
+                        rowSpan = 1,
+                        xPt = cellX,
+                        yPt = curY + cellSpacing,
+                        widthPt = cellW,
+                        heightPt = sliceMaxH,
+                        paragraphs = cellParas,
+                        backgroundColorArgb = cell.backgroundColorArgb,
+                        borderColorArgb = cell.borderColorArgb ?: table.borderColorArgb ?: 0xFFD1D5DBL,
+                        borderWidthPt = cell.borderWidthPt ?: table.borderWidthPt ?: 0.75f,
+                        hasBorders = table.hasBorders,
+                        paddingLeftPt = padL,
+                        paddingRightPt = padR,
+                        borders = cell.borders,
+                        borderStyle = table.borderStyle
+                    )
+                )
+                colIdx = endCol
+            }
+
+            // Equalize slice height across all cells in this row slice
+            val equalized = builtCells.map { it.copy(heightPt = sliceMaxH) }
+            slices.add(
+                LaidOutElement.Table(
+                    block = table,
+                    xPt = tableOriginX,
+                    yPt = curY,
+                    widthPt = tableWidth,
+                    heightPt = sliceMaxH + cellSpacing * 2,
+                    cells = equalized
+                )
+            )
+            if (!anyRemaining) break
+            curY = bodyTopY
+        }
+        return slices
+    }
+}
