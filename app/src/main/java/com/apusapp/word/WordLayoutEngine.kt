@@ -1,6 +1,8 @@
 package com.apusapp.word
 
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.SpannableStringBuilder
@@ -12,8 +14,10 @@ import android.text.style.BackgroundColorSpan
 import android.text.style.CharacterStyle
 import android.text.style.ForegroundColorSpan
 import android.text.style.LeadingMarginSpan
+import android.text.style.LineHeightSpan
 import android.text.style.MetricAffectingSpan
 import android.text.style.RelativeSizeSpan
+import android.text.style.ReplacementSpan
 import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
 import android.text.style.SuperscriptSpan
@@ -89,6 +93,15 @@ object WordLayoutEngine {
             override val yPt: Float,
             override val widthPt: Float,
             override val heightPt: Float
+        ) : LaidOutElement()
+
+        data class TextBox(
+            val block: WordBlock.TextBox,
+            override val xPt: Float,
+            override val yPt: Float,
+            override val widthPt: Float,
+            override val heightPt: Float,
+            val paragraphs: List<LaidOutCellParagraph>
         ) : LaidOutElement()
 
         data class Fallback(
@@ -367,6 +380,7 @@ object WordLayoutEngine {
                 is LaidOutElement.Chart -> el.copy(yPt = footerTopPt + el.yPt)
                 is LaidOutElement.MathBlock -> el.copy(yPt = footerTopPt + el.yPt)
                 is LaidOutElement.SmartArt -> el.copy(yPt = footerTopPt + el.yPt)
+                is LaidOutElement.TextBox -> el.copy(yPt = footerTopPt + el.yPt)
                 is LaidOutElement.Fallback -> el.copy(yPt = footerTopPt + el.yPt)
             }
         }
@@ -494,7 +508,7 @@ object WordLayoutEngine {
         val currentSearchText = StringBuilder()
         var cursorY = activeMetrics.bodyTopY
         var curColumn = 0
-        var numberedIndex = 1
+        val levelCounters = IntArray(5) { 1 }
         var isFirstPageOfSection = true
 
         fun flushPage() {
@@ -587,13 +601,19 @@ object WordLayoutEngine {
 
             if (secIdx > 0) {
                 val prevProps = activeMetrics.props
+                val hasOwnHeader = secProps.headerContent != null ||
+                    secProps.firstHeaderContent != null ||
+                    secProps.evenHeaderContent != null
+                val hasOwnFooter = secProps.footerContent != null ||
+                    secProps.firstFooterContent != null ||
+                    secProps.evenFooterContent != null
                 val inheritedProps = secProps.copy(
-                    headerContent = secProps.headerContent ?: prevProps.headerContent,
-                    firstHeaderContent = secProps.firstHeaderContent ?: prevProps.firstHeaderContent,
-                    evenHeaderContent = secProps.evenHeaderContent ?: prevProps.evenHeaderContent,
-                    footerContent = secProps.footerContent ?: prevProps.footerContent,
-                    firstFooterContent = secProps.firstFooterContent ?: prevProps.firstFooterContent,
-                    evenFooterContent = secProps.evenFooterContent ?: prevProps.evenFooterContent
+                    headerContent = if (hasOwnHeader) secProps.headerContent else prevProps.headerContent,
+                    firstHeaderContent = if (hasOwnHeader) secProps.firstHeaderContent else prevProps.firstHeaderContent,
+                    evenHeaderContent = if (hasOwnHeader) secProps.evenHeaderContent else prevProps.evenHeaderContent,
+                    footerContent = if (hasOwnFooter) secProps.footerContent else prevProps.footerContent,
+                    firstFooterContent = if (hasOwnFooter) secProps.firstFooterContent else prevProps.firstFooterContent,
+                    evenFooterContent = if (hasOwnFooter) secProps.evenFooterContent else prevProps.evenFooterContent
                 )
                 val nextMetrics = computeSectionMetrics(inheritedProps, doc)
                 val sameDimensions = nextMetrics.pageW == activeMetrics.pageW && nextMetrics.pageH == activeMetrics.pageH
@@ -641,7 +661,7 @@ object WordLayoutEngine {
                 }
             }
 
-            val colGap = if (activeMetrics.columnCount > 1) 16f else 0f
+            val colGap = if (activeMetrics.columnCount > 1) activeMetrics.props.columnSpacingPt.coerceIn(6f, 72f) else 0f
             val colWidth = (activeMetrics.contentW - colGap * (activeMetrics.columnCount - 1)) / activeMetrics.columnCount
 
             for (block in secBlocks) {
@@ -666,7 +686,7 @@ object WordLayoutEngine {
                     relativeFromV: String,
                     factory: (Float, Float, Float, Float) -> LaidOutElement
                 ) {
-                    numberedIndex = 1
+                    levelCounters.fill(1)
                     val maxW = if (positionType == WordImagePositionType.FLOATING) contentW else colWidth
                     val maxH = (bodyHeight * 0.92f).coerceAtLeast(80f)
                     val safeW = rawW.coerceAtLeast(12f)
@@ -727,16 +747,25 @@ object WordLayoutEngine {
 
                 when (block) {
                     is WordBlock.PageBreak -> {
-                        numberedIndex = 1
+                        levelCounters.fill(1)
                         flushPage()
                     }
                     is WordBlock.SectionBreak -> Unit
 
                     is WordBlock.Paragraph -> {
-                        if (block.listType != WordListType.NUMBERED) numberedIndex = 1
+                        if (block.listType != WordListType.NUMBERED) {
+                            levelCounters.fill(1)
+                        }
+                        val lvl = block.listLevel.coerceIn(0, 4)
                         val prefix = when (block.listType) {
                             WordListType.BULLET -> "•  "
-                            WordListType.NUMBERED -> "${numberedIndex++}.  "
+                            WordListType.NUMBERED -> {
+                                val num = levelCounters[lvl]++
+                                for (deeper in (lvl + 1) until levelCounters.size) {
+                                    levelCounters[deeper] = 1
+                                }
+                                formatListPrefix(num, block.listNumberFormat)
+                            }
                             WordListType.NONE -> ""
                         }
                         val listIndentPt = if (block.listType != WordListType.NONE) (block.listLevel * 14f + 8f) else 0f
@@ -980,6 +1009,64 @@ object WordLayoutEngine {
                         }
                     }
 
+                    is WordBlock.TextBox -> {
+                        val boxW = block.widthPt.coerceIn(48f, colWidth)
+                        val innerW = (boxW - block.paddingLeftPt - block.paddingRightPt).coerceAtLeast(24f)
+                        val laidOutParas = mutableListOf<LaidOutCellParagraph>()
+                        var innerY = block.paddingTopPt
+                        block.paragraphs.forEachIndexed { pIdx, p ->
+                            if (pIdx > 0) innerY += p.spaceBeforePt
+                            val measured = measureParagraph(
+                                block = p,
+                                prefix = when (p.listType) {
+                                    WordListType.BULLET -> "•  "
+                                    WordListType.NUMBERED -> formatListPrefix(pIdx + 1, p.listNumberFormat)
+                                    WordListType.NONE -> ""
+                                },
+                                xPt = 0f,
+                                yPt = 0f,
+                                maxWidthPt = innerW,
+                                fontRegistry = doc.embeddedFontRegistry
+                            )
+                            laidOutParas.add(
+                                LaidOutCellParagraph(
+                                    block = p,
+                                    staticLayout = measured.staticLayout,
+                                    yOffsetPt = innerY,
+                                    heightPt = measured.heightPt
+                                )
+                            )
+                            innerY += measured.heightPt + p.spaceAfterPt
+                            val pt = p.plainText().trim()
+                            if (pt.isNotEmpty()) {
+                                if (currentSearchText.isNotEmpty()) currentSearchText.append('\n')
+                                currentSearchText.append(pt)
+                            }
+                        }
+                        val contentH = (innerY + block.paddingBottomPt).coerceAtLeast(24f)
+                        val boxH = max(block.heightPt ?: 0f, contentH)
+                        placePositionedElement(
+                            rawW = boxW,
+                            rawH = boxH,
+                            alignment = block.alignment,
+                            positionType = block.positionType,
+                            anchorOffsetXPt = block.anchorOffsetXPt,
+                            anchorOffsetYPt = block.anchorOffsetYPt,
+                            wrapMode = block.wrapMode,
+                            relativeFromH = block.relativeFromH,
+                            relativeFromV = block.relativeFromV
+                        ) { x, y, w, h ->
+                            LaidOutElement.TextBox(
+                                block = block,
+                                xPt = x,
+                                yPt = y,
+                                widthPt = w,
+                                heightPt = h,
+                                paragraphs = laidOutParas
+                            )
+                        }
+                    }
+
                     is WordBlock.Fallback -> {
                         placePositionedElement(
                             rawW = block.widthPt,
@@ -995,7 +1082,7 @@ object WordLayoutEngine {
                     }
 
                     is WordBlock.MathBlock -> {
-                        numberedIndex = 1
+                        levelCounters.fill(1)
                         val tf = resolveTypeface("Sans", "", Typeface.NORMAL, doc.embeddedFontRegistry)
                         val colorInt = (block.colorArgb and 0xFFFFFFFFL).toInt()
                         val measured = WordMathRenderer.measure(block.omml, block.fontSizeSp, tf, colorInt)
@@ -1022,7 +1109,7 @@ object WordLayoutEngine {
                     }
 
                     is WordBlock.Table -> {
-                        numberedIndex = 1
+                        levelCounters.fill(1)
                         if (curColumn > 0) flushPage()
                         val laidOutTables = layoutTableWithPageBreaks(
                             table = block,
@@ -1155,7 +1242,15 @@ object WordLayoutEngine {
             textSize = (block.runs.firstOrNull()?.fontSizeSp ?: 12f)
             color = Color.rgb(17, 24, 39)
         }
-        val layout = buildStaticLayout(spannable, basePaint, widthPx, block.alignment, block.lineSpacingMultiplier)
+        val layout = buildStaticLayout(
+            spannable,
+            basePaint,
+            widthPx,
+            block.alignment,
+            block.lineSpacingMultiplier,
+            block.lineSpacingRule,
+            block.lineSpacingPt
+        )
         val heightPt = layout.height.toFloat().coerceAtLeast(12f)
         return LaidOutElement.Paragraph(
             block = block,
@@ -1185,7 +1280,15 @@ object WordLayoutEngine {
             textSize = (block.runs.firstOrNull()?.fontSizeSp ?: 12f)
             color = Color.rgb(17, 24, 39)
         }
-        val fullLayout = buildStaticLayout(fullSpannable, basePaint, widthPx, block.alignment, block.lineSpacingMultiplier)
+        val fullLayout = buildStaticLayout(
+            fullSpannable,
+            basePaint,
+            widthPx,
+            block.alignment,
+            block.lineSpacingMultiplier,
+            block.lineSpacingRule,
+            block.lineSpacingPt
+        )
         val result = mutableListOf<LaidOutElement.Paragraph>()
         var lineStart = 0
         var curY = startY
@@ -1202,7 +1305,15 @@ object WordLayoutEngine {
             val charStart = fullLayout.getLineStart(lineStart)
             val charEnd = fullLayout.getLineEnd(lineEnd - 1)
             val slice = fullSpannable.subSequence(charStart, charEnd)
-            val subLayout = buildStaticLayout(slice, basePaint, widthPx, block.alignment, block.lineSpacingMultiplier)
+            val subLayout = buildStaticLayout(
+                slice,
+                basePaint,
+                widthPx,
+                block.alignment,
+                block.lineSpacingMultiplier,
+                block.lineSpacingRule,
+                block.lineSpacingPt
+            )
             result.add(
                 LaidOutElement.Paragraph(
                     block = block,
@@ -1226,16 +1337,20 @@ object WordLayoutEngine {
         paint: TextPaint,
         widthPx: Int,
         alignment: WordAlignment,
-        lineSpacingMult: Float
+        lineSpacingMult: Float,
+        lineSpacingRule: WordLineSpacingRule = WordLineSpacingRule.AUTO,
+        lineSpacingPt: Float? = null
     ): StaticLayout {
         val layoutAlign = when (alignment) {
             WordAlignment.CENTER -> Layout.Alignment.ALIGN_CENTER
             WordAlignment.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
             else -> Layout.Alignment.ALIGN_NORMAL
         }
+        val useAutoMult = lineSpacingRule == WordLineSpacingRule.AUTO || lineSpacingPt == null
+        val mult = if (useAutoMult) lineSpacingMult.coerceIn(0.85f, 2.5f) else 1f
         return StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx)
             .setAlignment(layoutAlign)
-            .setLineSpacing(0f, lineSpacingMult.coerceIn(0.85f, 2.5f))
+            .setLineSpacing(0f, mult)
             .setIncludePad(false)
             .apply {
                 if (alignment == WordAlignment.JUSTIFY) {
@@ -1323,7 +1438,221 @@ object WordLayoutEngine {
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
             )
         }
+        if (block.lineSpacingRule != WordLineSpacingRule.AUTO && block.lineSpacingPt != null && sb.isNotEmpty()) {
+            val targetPx = block.lineSpacingPt.roundToInt().coerceAtLeast(4)
+            sb.setSpan(
+                WordLineHeightSpan(
+                    targetHeightPx = targetPx,
+                    exact = block.lineSpacingRule == WordLineSpacingRule.EXACT
+                ),
+                0,
+                sb.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        if (sb.contains('\t')) {
+            applyTabStops(sb, block, fontRegistry)
+        }
         return sb
+    }
+
+    private fun applyTabStops(
+        sb: SpannableStringBuilder,
+        block: WordBlock.Paragraph,
+        fontRegistry: WordEmbeddedFontRegistry?
+    ) {
+        val fullText = sb.toString()
+        val measurePaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG)
+        var curXPt = block.indentLeftPt + block.firstLineIndentPt
+        var idx = 0
+        while (idx < fullText.length) {
+            val ch = fullText[idx]
+            if (ch == '\n') {
+                curXPt = block.indentLeftPt
+                idx++
+                continue
+            }
+            if (ch == '\t') {
+                // Measure the segment after this tab up to the next tab or newline
+                var segEnd = idx + 1
+                while (segEnd < fullText.length && fullText[segEnd] != '\t' && fullText[segEnd] != '\n') {
+                    segEnd++
+                }
+                val tabStop = block.tabStops.firstOrNull { it.positionPt > curXPt + 1f }
+                val targetPosPt = tabStop?.positionPt ?: (((curXPt / 36f).toInt() + 1) * 36f)
+                val segWidthPt = measureSpannableWidth(sb, idx + 1, segEnd, measurePaint, fontRegistry)
+                val alignWidthPt = when (tabStop?.alignment) {
+                    WordTabAlignment.CENTER -> segWidthPt / 2f
+                    WordTabAlignment.RIGHT -> segWidthPt
+                    WordTabAlignment.DECIMAL -> {
+                        val dotIdx = fullText.indexOf('.', startIndex = idx + 1).let {
+                            if (it in (idx + 1) until segEnd) it else segEnd
+                        }
+                        measureSpannableWidth(sb, idx + 1, dotIdx, measurePaint, fontRegistry)
+                    }
+                    else -> 0f
+                }
+                val destStartPt = (targetPosPt - alignWidthPt).coerceAtLeast(curXPt + 4f)
+                val advancePt = (destStartPt - curXPt).coerceAtLeast(4f)
+                val leaderColor = sb.getSpans(idx, idx + 1, ForegroundColorSpan::class.java)
+                    .lastOrNull()?.foregroundColor ?: Color.rgb(17, 24, 39)
+                sb.setSpan(
+                    WordTabReplacementSpan(
+                        widthPx = advancePt.roundToInt().coerceAtLeast(4),
+                        leader = tabStop?.leader ?: WordTabLeader.NONE,
+                        leaderColor = leaderColor
+                    ),
+                    idx,
+                    idx + 1,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                curXPt += advancePt
+                idx++
+            } else {
+                var nextBreak = idx + 1
+                while (nextBreak < fullText.length && fullText[nextBreak] != '\t' && fullText[nextBreak] != '\n') {
+                    nextBreak++
+                }
+                curXPt += measureSpannableWidth(sb, idx, nextBreak, measurePaint, fontRegistry)
+                idx = nextBreak
+            }
+        }
+    }
+
+    private fun measureSpannableWidth(
+        sb: SpannableStringBuilder,
+        start: Int,
+        end: Int,
+        paint: TextPaint,
+        @Suppress("UNUSED_PARAMETER") fontRegistry: WordEmbeddedFontRegistry?
+    ): Float {
+        if (start >= end) return 0f
+        var total = 0f
+        var pos = start
+        while (pos < end) {
+            val next = sb.nextSpanTransition(pos, end, MetricAffectingSpan::class.java)
+            paint.textSize = 12f
+            paint.typeface = Typeface.DEFAULT
+            sb.getSpans(pos, next, MetricAffectingSpan::class.java).forEach { span ->
+                span.updateMeasureState(paint)
+            }
+            total += paint.measureText(sb, pos, next)
+            pos = next
+        }
+        return total
+    }
+
+    internal fun formatListPrefix(index: Int, format: WordListNumberFormat): String {
+        val n = index.coerceAtLeast(1)
+        return when (format) {
+            WordListNumberFormat.BULLET -> "•  "
+            WordListNumberFormat.DECIMAL -> "$n.  "
+            WordListNumberFormat.LOWER_ALPHA -> "${toAlpha(n, uppercase = false)}.  "
+            WordListNumberFormat.UPPER_ALPHA -> "${toAlpha(n, uppercase = true)}.  "
+            WordListNumberFormat.LOWER_ROMAN -> "${toRoman(n).lowercase()}.  "
+            WordListNumberFormat.UPPER_ROMAN -> "${toRoman(n)}.  "
+        }
+    }
+
+    private fun toAlpha(n: Int, uppercase: Boolean): String {
+        var v = n
+        val sb = StringBuilder()
+        while (v > 0) {
+            v--
+            val ch = ((if (uppercase) 'A' else 'a').code + (v % 26)).toChar()
+            sb.insert(0, ch)
+            v /= 26
+        }
+        return sb.toString()
+    }
+
+    private fun toRoman(n: Int): String {
+        val values = intArrayOf(1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1)
+        val symbols = arrayOf("M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I")
+        var rem = n.coerceIn(1, 3999)
+        val sb = StringBuilder()
+        for (i in values.indices) {
+            while (rem >= values[i]) {
+                rem -= values[i]
+                sb.append(symbols[i])
+            }
+        }
+        return sb.toString()
+    }
+
+    internal class WordLineHeightSpan(
+        private val targetHeightPx: Int,
+        private val exact: Boolean
+    ) : LineHeightSpan {
+        override fun chooseHeight(
+            text: CharSequence,
+            start: Int,
+            end: Int,
+            spanstartv: Int,
+            lineHeight: Int,
+            fm: Paint.FontMetricsInt
+        ) {
+            val current = fm.descent - fm.ascent
+            if (current <= 0) return
+            if (exact) {
+                val ratio = targetHeightPx.toFloat() / current.toFloat()
+                fm.ascent = (fm.ascent * ratio).roundToInt()
+                fm.descent = fm.ascent + targetHeightPx
+                fm.top = fm.ascent
+                fm.bottom = fm.descent
+            } else if (current < targetHeightPx) {
+                val extra = targetHeightPx - current
+                val topPad = extra / 2
+                val bottomPad = extra - topPad
+                fm.ascent -= topPad
+                fm.descent += bottomPad
+                fm.top = minOf(fm.top, fm.ascent)
+                fm.bottom = maxOf(fm.bottom, fm.descent)
+            }
+        }
+    }
+
+    internal class WordTabReplacementSpan(
+        private val widthPx: Int,
+        private val leader: WordTabLeader,
+        private val leaderColor: Int
+    ) : ReplacementSpan() {
+        override fun getSize(
+            paint: Paint,
+            text: CharSequence,
+            start: Int,
+            end: Int,
+            fm: Paint.FontMetricsInt?
+        ): Int = widthPx
+
+        override fun draw(
+            canvas: Canvas,
+            text: CharSequence,
+            start: Int,
+            end: Int,
+            x: Float,
+            top: Int,
+            y: Int,
+            bottom: Int,
+            paint: Paint
+        ) {
+            val leaderStr = when (leader) {
+                WordTabLeader.DOT -> "."
+                WordTabLeader.HYPHEN -> "-"
+                WordTabLeader.UNDERSCORE -> "_"
+                WordTabLeader.NONE -> return
+            }
+            val savedColor = paint.color
+            paint.color = leaderColor
+            val step = paint.measureText(leaderStr).coerceAtLeast(3f)
+            var cx = x + 1f
+            val maxX = x + widthPx - step
+            while (cx <= maxX) {
+                canvas.drawText(leaderStr, cx, y.toFloat(), paint)
+                cx += step
+            }
+            paint.color = savedColor
+        }
     }
 
     private fun resolveTypeface(

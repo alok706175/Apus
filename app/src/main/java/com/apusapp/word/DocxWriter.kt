@@ -722,6 +722,9 @@ object DocxWriter {
                     val txt = block.smartArtData.nodes.joinToString(" | ") { it.text }.ifBlank { "SmartArt Diagram" }
                     appendParagraphXml(sb, WordBlock.Paragraph(runs = listOf(WordTextRun(text = "[$txt]"))))
                 }
+                is WordBlock.TextBox -> {
+                    block.paragraphs.forEach { appendParagraphXml(sb, it) }
+                }
                 is WordBlock.Fallback -> {
                     appendParagraphXml(sb, WordBlock.Paragraph(runs = listOf(WordTextRun(text = "[${block.title}]"))))
                 }

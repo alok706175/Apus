@@ -587,6 +587,40 @@ object WordPageRenderer {
                 WordSmartArtRenderer.draw(canvas, el.block.smartArtData, el.xPt, el.yPt, el.widthPt, el.heightPt)
             }
 
+            is WordLayoutEngine.LaidOutElement.TextBox -> {
+                val rect = RectF(el.xPt, el.yPt, el.xPt + el.widthPt, el.yPt + el.heightPt)
+                val bgInt = el.block.backgroundColorArgb?.let { (it and 0xFFFFFFFFL).toInt() }
+                val hasLightBg = bgInt != null && isLightColor(bgInt)
+                if (bgInt != null) {
+                    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = bgInt
+                        style = Paint.Style.FILL
+                    }
+                    canvas.drawRect(rect, bgPaint)
+                }
+                val borderCol = el.block.borderColorArgb?.let { (it and 0xFFFFFFFFL).toInt() }
+                if (borderCol != null && el.block.borderWidthPt > 0f) {
+                    val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = remapBorderColorForTheme(borderCol, readingTheme, hasLightBg)
+                        style = Paint.Style.STROKE
+                        strokeWidth = el.block.borderWidthPt.coerceIn(0.4f, 6f)
+                    }
+                    canvas.drawRect(rect, strokePaint)
+                }
+                canvas.save()
+                canvas.clipRect(rect)
+                el.paragraphs.forEach { cp ->
+                    canvas.save()
+                    canvas.translate(el.xPt + el.block.paddingLeftPt, el.yPt + cp.yOffsetPt)
+                    if (searchQuery.isNotBlank()) {
+                        drawSearchHighlights(canvas, cp.staticLayout, searchQuery, activeMatchIndexOnPage, matchCounter)
+                    }
+                    drawThemedStaticLayout(canvas, cp.staticLayout, readingTheme, hasLightBg)
+                    canvas.restore()
+                }
+                canvas.restore()
+            }
+
             is WordLayoutEngine.LaidOutElement.Fallback -> {
                 val rect = RectF(el.xPt, el.yPt, el.xPt + el.widthPt, el.yPt + el.heightPt)
                 val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

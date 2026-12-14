@@ -25,6 +25,41 @@ enum class WordListType {
     NUMBERED
 }
 
+enum class WordListNumberFormat {
+    BULLET,
+    DECIMAL,
+    LOWER_ALPHA,
+    UPPER_ALPHA,
+    LOWER_ROMAN,
+    UPPER_ROMAN
+}
+
+enum class WordLineSpacingRule {
+    AUTO,
+    EXACT,
+    AT_LEAST
+}
+
+enum class WordTabAlignment {
+    LEFT,
+    CENTER,
+    RIGHT,
+    DECIMAL
+}
+
+enum class WordTabLeader {
+    NONE,
+    DOT,
+    HYPHEN,
+    UNDERSCORE
+}
+
+data class WordTabStop(
+    val positionPt: Float,
+    val alignment: WordTabAlignment = WordTabAlignment.LEFT,
+    val leader: WordTabLeader = WordTabLeader.NONE
+)
+
 enum class WordVerticalAlignment {
     TOP,
     CENTER,
@@ -106,6 +141,9 @@ data class WordSectionProperties(
     val marginBottomPt: Float = 54f,
     val breakType: WordSectionBreakType = WordSectionBreakType.NEXT_PAGE,
     val columnCount: Int = 1,
+    val columnSpacingPt: Float = 18f,
+    val headerDistancePt: Float = 36f,
+    val footerDistancePt: Float = 36f,
     val pageBorderColorArgb: Long? = null,
     val headerContent: WordHeaderFooterContent? = null,
     val footerContent: WordHeaderFooterContent? = null,
@@ -133,9 +171,13 @@ sealed interface WordBlock {
         val headingLevel: Int = 0, // 0 = normal, 1..6 = Heading 1..6
         val listType: WordListType = WordListType.NONE,
         val listLevel: Int = 0,
+        val listNumberFormat: WordListNumberFormat = WordListNumberFormat.BULLET,
         val spaceBeforePt: Float = 0f,
         val spaceAfterPt: Float = 6f,
         val lineSpacingMultiplier: Float = 1.15f,
+        val lineSpacingRule: WordLineSpacingRule = WordLineSpacingRule.AUTO,
+        val lineSpacingPt: Float? = null,
+        val tabStops: List<WordTabStop> = emptyList(),
         val indentLeftPt: Float = 0f,
         val indentRightPt: Float = 0f,
         val firstLineIndentPt: Float = 0f,
@@ -228,6 +270,27 @@ sealed interface WordBlock {
         val wrapMode: String = "inline",
         val relativeFromH: String = "",
         val relativeFromV: String = ""
+    ) : WordBlock
+
+    data class TextBox(
+        override val id: Long = System.nanoTime(),
+        val paragraphs: List<WordBlock.Paragraph> = emptyList(),
+        val widthPt: Float = 240f,
+        val heightPt: Float? = null,
+        val positionType: WordImagePositionType = WordImagePositionType.INLINE,
+        val anchorOffsetXPt: Float = 0f,
+        val anchorOffsetYPt: Float = 0f,
+        val wrapMode: String = "inline",
+        val relativeFromH: String = "",
+        val relativeFromV: String = "",
+        val alignment: WordAlignment = WordAlignment.LEFT,
+        val backgroundColorArgb: Long? = null,
+        val borderColorArgb: Long? = 0xFF6B7280L,
+        val borderWidthPt: Float = 0.75f,
+        val paddingLeftPt: Float = 7.2f,
+        val paddingRightPt: Float = 7.2f,
+        val paddingTopPt: Float = 3.6f,
+        val paddingBottomPt: Float = 3.6f
     ) : WordBlock
 
     data class Fallback(
@@ -374,6 +437,10 @@ data class WordDocumentModel(
                 is WordBlock.SmartArt -> {
                     val texts = block.smartArtData.nodes.mapNotNull { it.text.takeIf(String::isNotBlank) }
                     if (texts.isNotEmpty()) sb.appendLine(texts.joinToString(" | "))
+                }
+                is WordBlock.TextBox -> {
+                    val txt = block.paragraphs.joinToString("\n") { it.plainText() }.trim()
+                    if (txt.isNotEmpty()) sb.appendLine(txt)
                 }
                 is WordBlock.Fallback -> sb.appendLine("[${block.title}${if (block.detail.isNotBlank()) ": ${block.detail}" else ""}]")
             }

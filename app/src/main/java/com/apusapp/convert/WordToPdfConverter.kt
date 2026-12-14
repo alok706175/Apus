@@ -101,6 +101,21 @@ object WordToPdfConverter {
                             startNewPage()
                         }
 
+                        is WordBlock.TextBox -> {
+                            block.paragraphs.forEach { tbPara ->
+                                val txt = tbPara.plainText().trim()
+                                if (txt.isNotEmpty()) {
+                                    val pPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                        color = android.graphics.Color.rgb(17, 24, 39)
+                                        textSize = tbPara.runs.firstOrNull()?.fontSizeSp ?: 11f
+                                    }
+                                    if (cursorY + pPaint.textSize + 6f > pageH - mb) startNewPage()
+                                    canvas.drawText(txt, ml + 6f, cursorY + pPaint.textSize, pPaint)
+                                    cursorY += pPaint.textSize + 6f
+                                }
+                            }
+                        }
+
                         is WordBlock.Paragraph -> {
                             if (block.listType == WordListType.NUMBERED) {
                                 // keep counter

@@ -1041,6 +1041,9 @@ object DocxParser {
         var spaceBeforePt: Float? = null
         var spaceAfterPt: Float? = null
         var lineSpacingMultiplier: Float? = null
+        var lineSpacingRule = WordLineSpacingRule.AUTO
+        var lineSpacingPt: Float? = null
+        val tabStops = mutableListOf<WordTabStop>()
         var indentLeftPt = 0f
         var indentRightPt = 0f
         var firstLineIndentPt = 0f
@@ -1079,9 +1082,55 @@ object DocxParser {
                             parser.attr("after")?.toFloatOrNull()?.let { spaceAfterPt = (it / 20f).coerceIn(0f, 36f) }
                             parser.attr("line")?.toFloatOrNull()?.let { rawLine ->
                                 val lineRule = parser.attr("lineRule")
-                                if (lineRule == null || lineRule.equals("auto", ignoreCase = true)) {
-                                    lineSpacingMultiplier = (rawLine / 240f).coerceIn(0.85f, 2.5f)
+                                when {
+                                    lineRule.equals("exact", ignoreCase = true) -> {
+                                        lineSpacingRule = WordLineSpacingRule.EXACT
+                                        lineSpacingPt = (rawLine / 20f).coerceIn(4f, 144f)
+                                    }
+                                    lineRule.equals("atLeast", ignoreCase = true) -> {
+                                        lineSpacingRule = WordLineSpacingRule.AT_LEAST
+                                        lineSpacingPt = (rawLine / 20f).coerceIn(4f, 144f)
+                                    }
+                                    else -> {
+                                        lineSpacingRule = WordLineSpacingRule.AUTO
+                                        lineSpacingMultiplier = (rawLine / 240f).coerceIn(0.85f, 2.5f)
+                                        lineSpacingPt = null
+                                    }
                                 }
+                            }
+                        }
+                        "tabs" -> {
+                            if (inParagraphPr) {
+                                var tDepth = 1
+                                while (tDepth > 0) {
+                                    when (parser.next()) {
+                                        XmlPullParser.END_DOCUMENT -> break
+                                        XmlPullParser.START_TAG -> {
+                                            tDepth++
+                                            if (parser.localNameCompat() == "tab") {
+                                                val posPt = (parser.attr("pos")?.toFloatOrNull() ?: 0f) / 20f
+                                                val tabVal = parser.attr("val")?.lowercase()
+                                                if (tabVal != "clear" && posPt > 0f) {
+                                                    val tabAlign = when (tabVal) {
+                                                        "center" -> WordTabAlignment.CENTER
+                                                        "right", "end" -> WordTabAlignment.RIGHT
+                                                        "decimal" -> WordTabAlignment.DECIMAL
+                                                        else -> WordTabAlignment.LEFT
+                                                    }
+                                                    val leader = when (parser.attr("leader")?.lowercase()) {
+                                                        "dot" -> WordTabLeader.DOT
+                                                        "hyphen", "middledot" -> WordTabLeader.HYPHEN
+                                                        "underscore", "heavy" -> WordTabLeader.UNDERSCORE
+                                                        else -> WordTabLeader.NONE
+                                                    }
+                                                    tabStops.add(WordTabStop(positionPt = posPt, alignment = tabAlign, leader = leader))
+                                                }
+                                            }
+                                        }
+                                        XmlPullParser.END_TAG -> tDepth--
+                                    }
+                                }
+                                depth-- // consumed </w:tabs>
                             }
                         }
                         "ind" -> {
@@ -1332,6 +1381,9 @@ object DocxParser {
                 spaceBeforePt = spaceBeforePt ?: st?.spaceBeforePt ?: docDefaults.spaceBeforePt ?: 0f,
                 spaceAfterPt = spaceAfterPt ?: st?.spaceAfterPt ?: docDefaults.spaceAfterPt ?: 6f,
                 lineSpacingMultiplier = lineSpacingMultiplier ?: st?.lineSpacingMultiplier ?: docDefaults.lineSpacingMultiplier ?: 1.15f,
+                lineSpacingRule = lineSpacingRule,
+                lineSpacingPt = lineSpacingPt,
+                tabStops = tabStops.sortedBy { it.positionPt },
                 indentLeftPt = indentLeftPt,
                 indentRightPt = indentRightPt,
                 firstLineIndentPt = firstLineIndentPt,
@@ -1364,7 +1416,8 @@ object DocxParser {
         docDefaults: StyleDefaults,
         numberingTypes: Map<String, WordListType>,
         styleDefaults: StyleDefaults?,
-        theme: WordThemeInfo
+        theme: WordThemeInfo,
+        tableStyles: Map<String, WordTableStyle> = emptyMap()
     ): ParsedRun {
         val textSb = StringBuilder()
         var isBold = styleDefaults?.isBold ?: docDefaults.isBold
@@ -1432,7 +1485,7 @@ object DocxParser {
                             instrSb.append(parser.nextText())
                             depth-- // nextText() consumes </w:instrText>
                         }
-                        "tab" -> textSb.append("    ")
+                        "tab" -> textSb.append("\t")
                         "br" -> {
                             if (parser.attr("type") == "page") {
                                 hasPageBreak = true
@@ -1441,12 +1494,21 @@ object DocxParser {
                             }
                         }
                         "drawing" -> {
-                            val parsedDrawing = parseDrawingBlock(parser, zip, rels, theme)
+                            val parsedDrawing = parseDrawingBlock(parser, zip, rels, theme, styles, docDefaults, numberingTypes, tableStyles)
                             depth-- // parseDrawingBlock consumes </wp:drawing> / </w:drawing>
                             when (parsedDrawing) {
                                 is WordBlock.Image -> imageBlock = parsedDrawing
                                 null -> Unit
                                 else -> advancedBlock = parsedDrawing
+                            }
+                        }
+                        "pict" -> {
+                            val vmlBox = parseVmlPictBlock(parser, zip, rels, styles, docDefaults, numberingTypes, theme, tableStyles)
+                            depth-- // parseVmlPictBlock consumes </w:pict>
+                            when (vmlBox) {
+                                is WordBlock.Image -> if (imageBlock == null) imageBlock = vmlBox
+                                null -> Unit
+                                else -> if (advancedBlock == null) advancedBlock = vmlBox
                             }
                         }
                         "Fallback" -> {
@@ -1463,26 +1525,11 @@ object DocxParser {
                             }
                         }
                         "txbxContent" -> {
-                            var tbDepth = 1
-                            while (tbDepth > 0) {
-                                val tbEv = parser.next()
-                                if (tbEv == XmlPullParser.END_DOCUMENT) break
-                                when (tbEv) {
-                                    XmlPullParser.START_TAG -> {
-                                        tbDepth++
-                                        if (parser.localNameCompat() == "p") {
-                                            val nested = parseParagraph(parser, zip, rels, styles, docDefaults, numberingTypes, theme)
-                                            tbDepth-- // parseParagraph consumes </w:p>
-                                            if (nested.paragraph.runs.any { it.text.isNotEmpty() }) {
-                                                extraParagraphs.add(nested.paragraph)
-                                            }
-                                            nested.images.forEach { if (imageBlock == null) imageBlock = it }
-                                        }
-                                    }
-                                    XmlPullParser.END_TAG -> tbDepth--
-                                }
-                            }
+                            val tbParagraphs = parseTextBoxContent(parser, zip, rels, styles, docDefaults, numberingTypes, theme, tableStyles)
                             depth-- // consumed </w:txbxContent>
+                            if (tbParagraphs.isNotEmpty() && advancedBlock == null) {
+                                advancedBlock = WordBlock.TextBox(paragraphs = tbParagraphs)
+                            }
                         }
                     }
                 }
@@ -1560,7 +1607,11 @@ object DocxParser {
         parser: XmlPullParser,
         zip: ZipFile,
         rels: Map<String, String>,
-        theme: WordThemeInfo
+        theme: WordThemeInfo,
+        styles: Map<String, StyleDefaults> = emptyMap(),
+        docDefaults: StyleDefaults = StyleDefaults(),
+        numberingTypes: Map<String, WordListType> = emptyMap(),
+        tableStyles: Map<String, WordTableStyle> = emptyMap()
     ): WordBlock? {
         var posType = WordImagePositionType.INLINE
         var extentWPt: Float? = null
@@ -1579,6 +1630,18 @@ object DocxParser {
         var graphicUri: String? = null
         var inPosH = false
         var inPosV = false
+        var inSpPr = false
+        var inLn = false
+        var spFillColor: Long? = null
+        var spHasNoFill = false
+        var spBorderColor: Long? = null
+        var spHasNoBorder = false
+        var spBorderWidthPt = 0.75f
+        var padL = 7.2f
+        var padR = 7.2f
+        var padT = 3.6f
+        var padB = 3.6f
+        val txbxParagraphs = mutableListOf<WordBlock.Paragraph>()
 
         var depth = 1
         while (depth > 0) {
@@ -1635,12 +1698,47 @@ object DocxParser {
                         "blip" -> {
                             rId = parser.attr("embed") ?: parser.attr("link")
                         }
+                        "spPr" -> inSpPr = true
+                        "ln" -> {
+                            inLn = true
+                            parser.attr("w")?.toFloatOrNull()?.let {
+                                spBorderWidthPt = (it / 12700f).coerceIn(0.4f, 6f)
+                            }
+                        }
+                        "noFill" -> {
+                            if (inLn) spHasNoBorder = true else if (inSpPr) spHasNoFill = true
+                        }
+                        "srgbClr" -> {
+                            val col = parseHexColor(parser.attr("val"))
+                            if (col != null) {
+                                if (inLn) spBorderColor = col else if (inSpPr) spFillColor = col
+                            }
+                        }
+                        "schemeClr" -> {
+                            val col = theme.colors[parser.attr("val").orEmpty()]
+                            if (col != null) {
+                                if (inLn) spBorderColor = col else if (inSpPr) spFillColor = col
+                            }
+                        }
+                        "bodyPr" -> {
+                            parser.attr("lIns")?.toFloatOrNull()?.let { padL = (it / 12700f).coerceIn(0f, 48f) }
+                            parser.attr("rIns")?.toFloatOrNull()?.let { padR = (it / 12700f).coerceIn(0f, 48f) }
+                            parser.attr("tIns")?.toFloatOrNull()?.let { padT = (it / 12700f).coerceIn(0f, 48f) }
+                            parser.attr("bIns")?.toFloatOrNull()?.let { padB = (it / 12700f).coerceIn(0f, 48f) }
+                        }
+                        "txbxContent" -> {
+                            val parsed = parseTextBoxContent(parser, zip, rels, styles, docDefaults, numberingTypes, theme, tableStyles)
+                            depth-- // consumed </w:txbxContent>
+                            txbxParagraphs.addAll(parsed)
+                        }
                     }
                 }
                 XmlPullParser.END_TAG -> {
                     when (parser.localNameCompat()) {
                         "positionH" -> inPosH = false
                         "positionV" -> inPosV = false
+                        "ln" -> inLn = false
+                        "spPr" -> inSpPr = false
                     }
                     depth--
                 }
@@ -1726,7 +1824,30 @@ object DocxParser {
             }
         }
 
-        // 3. Embedded Image
+        // 3. DrawingML TextBox
+        if (txbxParagraphs.isNotEmpty()) {
+            return WordBlock.TextBox(
+                paragraphs = txbxParagraphs,
+                widthPt = extentWPt ?: 260f,
+                heightPt = extentHPt,
+                positionType = posType,
+                anchorOffsetXPt = offsetXPt,
+                anchorOffsetYPt = offsetYPt,
+                wrapMode = finalWrap,
+                relativeFromH = relFromH.orEmpty(),
+                relativeFromV = relFromV.orEmpty(),
+                alignment = drawingAlign,
+                backgroundColorArgb = if (spHasNoFill) null else spFillColor,
+                borderColorArgb = if (spHasNoBorder) null else (spBorderColor ?: 0xFF6B7280L),
+                borderWidthPt = if (spHasNoBorder) 0f else spBorderWidthPt,
+                paddingLeftPt = padL,
+                paddingRightPt = padR,
+                paddingTopPt = padT,
+                paddingBottomPt = padB
+            )
+        }
+
+        // 4. Embedded Image
         val img = loadImageFromRel(zip, rId?.let { rels[it] })
         if (img != null) {
             val finalW = extentWPt ?: img.widthPt
@@ -1762,6 +1883,177 @@ object DocxParser {
             )
         }
         return null
+    }
+
+    private fun parseTextBoxContent(
+        parser: XmlPullParser,
+        zip: ZipFile,
+        rels: Map<String, String>,
+        styles: Map<String, StyleDefaults>,
+        docDefaults: StyleDefaults,
+        numberingTypes: Map<String, WordListType>,
+        theme: WordThemeInfo,
+        tableStyles: Map<String, WordTableStyle>
+    ): List<WordBlock.Paragraph> {
+        val out = mutableListOf<WordBlock.Paragraph>()
+        var tbDepth = 1
+        while (tbDepth > 0) {
+            val tbEv = parser.next()
+            if (tbEv == XmlPullParser.END_DOCUMENT) break
+            when (tbEv) {
+                XmlPullParser.START_TAG -> {
+                    tbDepth++
+                    if (parser.localNameCompat() == "p") {
+                        val nested = parseParagraph(parser, zip, rels, styles, docDefaults, numberingTypes, theme, tableStyles)
+                        tbDepth-- // parseParagraph consumes </w:p>
+                        if (nested.paragraph.runs.any { it.text.isNotEmpty() } || nested.extraParagraphs.isEmpty()) {
+                            out.add(nested.paragraph)
+                        }
+                        out.addAll(nested.extraParagraphs)
+                    }
+                }
+                XmlPullParser.END_TAG -> tbDepth--
+            }
+        }
+        return out
+    }
+
+    private fun parseVmlPictBlock(
+        parser: XmlPullParser,
+        zip: ZipFile,
+        rels: Map<String, String>,
+        styles: Map<String, StyleDefaults>,
+        docDefaults: StyleDefaults,
+        numberingTypes: Map<String, WordListType>,
+        theme: WordThemeInfo,
+        tableStyles: Map<String, WordTableStyle>
+    ): WordBlock? {
+        var widthPt = 240f
+        var heightPt: Float? = null
+        var offsetXPt = 0f
+        var offsetYPt = 0f
+        var posType = WordImagePositionType.INLINE
+        var bgColor: Long? = null
+        var borderColor: Long? = 0xFF6B7280L
+        var borderWidthPt = 0.75f
+        var padL = 7.2f
+        var padT = 3.6f
+        var padR = 7.2f
+        var padB = 3.6f
+        var imageBlock: WordBlock.Image? = null
+        val txbxParagraphs = mutableListOf<WordBlock.Paragraph>()
+
+        var depth = 1
+        while (depth > 0) {
+            val ev = parser.next()
+            if (ev == XmlPullParser.END_DOCUMENT) break
+            when (ev) {
+                XmlPullParser.START_TAG -> {
+                    depth++
+                    when (parser.localNameCompat()) {
+                        "shape", "rect", "roundrect", "oval" -> {
+                            val styleStr = parser.attr("style").orEmpty()
+                            styleStr.split(';').forEach { prop ->
+                                val parts = prop.split(':', limit = 2)
+                                if (parts.size == 2) {
+                                    val k = parts[0].trim().lowercase()
+                                    val v = parts[1].trim()
+                                    when (k) {
+                                        "width" -> parseCssLengthPt(v)?.let { widthPt = it.coerceIn(24f, 800f) }
+                                        "height" -> parseCssLengthPt(v)?.let { heightPt = it.coerceIn(16f, 1000f) }
+                                        "margin-left", "left" -> parseCssLengthPt(v)?.let { offsetXPt = it }
+                                        "margin-top", "top" -> parseCssLengthPt(v)?.let { offsetYPt = it }
+                                        "position" -> if (v.equals("absolute", ignoreCase = true)) {
+                                            posType = WordImagePositionType.FLOATING
+                                        }
+                                    }
+                                }
+                            }
+                            parser.attr("fillcolor")?.let { fc ->
+                                if (!fc.equals("none", ignoreCase = true)) {
+                                    bgColor = parseHexColor(fc.removePrefix("#"))
+                                }
+                            }
+                            if (parser.attr("filled")?.equals("f", ignoreCase = true) == true ||
+                                parser.attr("filled")?.equals("false", ignoreCase = true) == true
+                            ) {
+                                bgColor = null
+                            }
+                            parser.attr("strokecolor")?.let { sc ->
+                                if (!sc.equals("none", ignoreCase = true)) {
+                                    borderColor = parseHexColor(sc.removePrefix("#")) ?: borderColor
+                                }
+                            }
+                            if (parser.attr("stroked")?.equals("f", ignoreCase = true) == true ||
+                                parser.attr("stroked")?.equals("false", ignoreCase = true) == true
+                            ) {
+                                borderColor = null
+                                borderWidthPt = 0f
+                            }
+                            parser.attr("strokeweight")?.let { sw ->
+                                parseCssLengthPt(sw)?.let { borderWidthPt = it.coerceIn(0.4f, 6f) }
+                            }
+                        }
+                        "textbox" -> {
+                            val insetStr = parser.attr("inset").orEmpty()
+                            if (insetStr.isNotBlank()) {
+                                val nums = insetStr.split(',').mapNotNull { parseCssLengthPt(it.trim()) }
+                                if (nums.size >= 4) {
+                                    padL = nums[0].coerceIn(0f, 48f)
+                                    padT = nums[1].coerceIn(0f, 48f)
+                                    padR = nums[2].coerceIn(0f, 48f)
+                                    padB = nums[3].coerceIn(0f, 48f)
+                                }
+                            }
+                        }
+                        "imagedata" -> {
+                            val rId = parser.attr("id") ?: parser.attr("relid")
+                            if (rId != null) {
+                                imageBlock = loadImageFromRel(zip, rels[rId])
+                            }
+                        }
+                        "txbxContent" -> {
+                            val parsed = parseTextBoxContent(parser, zip, rels, styles, docDefaults, numberingTypes, theme, tableStyles)
+                            depth-- // consumed </w:txbxContent>
+                            txbxParagraphs.addAll(parsed)
+                        }
+                    }
+                }
+                XmlPullParser.END_TAG -> depth--
+            }
+        }
+
+        if (txbxParagraphs.isNotEmpty()) {
+            return WordBlock.TextBox(
+                paragraphs = txbxParagraphs,
+                widthPt = widthPt,
+                heightPt = heightPt,
+                positionType = posType,
+                anchorOffsetXPt = offsetXPt,
+                anchorOffsetYPt = offsetYPt,
+                wrapMode = if (posType == WordImagePositionType.FLOATING) "wrapSquare" else "inline",
+                backgroundColorArgb = bgColor,
+                borderColorArgb = borderColor,
+                borderWidthPt = borderWidthPt,
+                paddingLeftPt = padL,
+                paddingRightPt = padR,
+                paddingTopPt = padT,
+                paddingBottomPt = padB
+            )
+        }
+        return imageBlock
+    }
+
+    private fun parseCssLengthPt(raw: String): Float? {
+        val s = raw.trim().lowercase()
+        return when {
+            s.endsWith("pt") -> s.removeSuffix("pt").trim().toFloatOrNull()
+            s.endsWith("in") -> s.removeSuffix("in").trim().toFloatOrNull()?.times(72f)
+            s.endsWith("cm") -> s.removeSuffix("cm").trim().toFloatOrNull()?.times(28.3465f)
+            s.endsWith("mm") -> s.removeSuffix("mm").trim().toFloatOrNull()?.times(2.83465f)
+            s.endsWith("px") -> s.removeSuffix("px").trim().toFloatOrNull()?.times(0.75f)
+            else -> s.toFloatOrNull()
+        }
     }
 
     private fun parseTable(

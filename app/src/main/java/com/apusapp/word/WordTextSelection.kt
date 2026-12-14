@@ -111,6 +111,19 @@ object WordTextSelectionHelper {
                     )
                 }
                 is WordLayoutEngine.LaidOutElement.Table -> appendTable(el)
+                is WordLayoutEngine.LaidOutElement.TextBox -> {
+                    el.paragraphs.forEach { cp ->
+                        out.add(
+                            SelectableTextBlock(
+                                pageIndex = pageIndex,
+                                blockIndex = nextIdx++,
+                                originXPt = el.xPt + el.block.paddingLeftPt,
+                                originYPt = el.yPt + cp.yOffsetPt,
+                                layout = cp.staticLayout
+                            )
+                        )
+                    }
+                }
                 else -> Unit
             }
         }
