@@ -1,0 +1,30 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Document page with cut top-right corner -->
+    <path
+        android:fillColor="#FFF5EE"
+        android:strokeColor="#DF9F78"
+        android:strokeWidth="1.05"
+        android:strokeLineJoin="round"
+        android:pathData="M5.5,2.2 L14.8,2.2 L19.5,6.9 L19.5,20.5 C19.5,21.22 18.92,21.8 18.2,21.8 L5.5,21.8 C4.78,21.8 4.2,21.22 4.2,20.5 L4.2,3.5 C4.2,2.78 4.78,2.2 5.5,2.2 Z" />
+    <!-- Folded top-right corner -->
+    <path
+        android:fillColor="#FCE0CE"
+        android:strokeColor="#DF9F78"
+        android:strokeWidth="0.9"
+        android:strokeLineJoin="round"
+        android:pathData="M14.8,2.2 L14.8,6.9 L19.5,6.9 Z" />
+    <!-- Serif 'P' letter scaled slightly smaller & centered -->
+    <group
+        android:pivotX="11.85"
+        android:pivotY="12.75"
+        android:scaleX="0.76"
+        android:scaleY="0.76">
+        <path
+            android:fillColor="#D85100"
+            android:pathData="M8.5,7.9 L13.1,7.9 C15.2,7.9 16.45,9.0 16.45,10.75 C16.45,12.5 15.2,13.6 13.05,13.6 L11.45,13.6 L11.45,16.7 L12.6,16.7 L12.6,17.65 L8.5,17.65 L8.5,16.7 L9.65,16.7 L9.65,8.85 L8.5,8.85 Z M11.45,8.85 L11.45,12.65 L12.9,12.65 C14.1,12.65 14.7,11.95 14.7,10.75 C14.7,9.55 14.1,8.85 12.9,8.85 Z" />
+    </group>
+</vector>

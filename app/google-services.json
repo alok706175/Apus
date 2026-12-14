@@ -1,0 +1,55 @@
+{
+  "project_info": {
+    "project_number": "436912843155",
+    "project_id": "apus-41940",
+    "storage_bucket": "apus-41940.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:436912843155:android:777d4bf568a1c2efc6e066",
+        "android_client_info": {
+          "package_name": "com.apusapp"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "436912843155-3u9kp15lounsg2bo7gqp978n3901hogj.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.apusapp",
+            "certificate_hash": "c41fd8c3c03c8d98775512fe02868844274bc918"
+          }
+        },
+        {
+          "client_id": "436912843155-qfnpt94vj744m6inugkbvtk24rtad8aj.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.apusapp",
+            "certificate_hash": "d44cd2b48071d1fbae32433748f22729199938fb"
+          }
+        },
+        {
+          "client_id": "436912843155-dfer1igus8qt0msbnpllrl6t4gu2fh4c.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDAyZ0NnRC5d47TYieLwr0h03fLPuXJ2zk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "436912843155-dfer1igus8qt0msbnpllrl6t4gu2fh4c.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

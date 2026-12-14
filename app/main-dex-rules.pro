@@ -1,0 +1,2 @@
+-keep class com.apusapp.MainActivity { *; }
+-keep class com.apusapp.PDFUtilityApp { *; }
