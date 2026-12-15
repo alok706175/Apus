@@ -17,6 +17,24 @@ enum class ExcelAlignment {
     RIGHT
 }
 
+enum class ExcelVerticalAlignment {
+    TOP,
+    CENTER,
+    BOTTOM
+}
+
+data class ExcelCellBorder(
+    val colorArgb: Long = 0xFFCBD5E1L,
+    val style: String = "thin"
+)
+
+data class ExcelCellBorders(
+    val top: ExcelCellBorder? = null,
+    val bottom: ExcelCellBorder? = null,
+    val left: ExcelCellBorder? = null,
+    val right: ExcelCellBorder? = null
+)
+
 data class ExcelCellStyle(
     val isBold: Boolean = false,
     val isItalic: Boolean = false,
@@ -26,7 +44,14 @@ data class ExcelCellStyle(
     val alignment: ExcelAlignment = ExcelAlignment.LEFT,
     val wrapText: Boolean = false,
     val hasBorder: Boolean = true,
-    val numberFormat: String? = null
+    val numberFormat: String? = null,
+    val isUnderline: Boolean = false,
+    val isStrikethrough: Boolean = false,
+    val fontFamily: String? = null,
+    val verticalAlignment: ExcelVerticalAlignment = ExcelVerticalAlignment.CENTER,
+    val textRotationDeg: Int = 0,
+    val indentLevel: Int = 0,
+    val borders: ExcelCellBorders? = null
 )
 
 data class ExcelCell(
@@ -49,7 +74,38 @@ data class ExcelMergedRange(
 data class ExcelEmbeddedImage(
     val imageBytes: ByteArray,
     val extension: String = "png",
-    val name: String = "Scan"
+    val name: String = "Image",
+    val row: Int = 0,
+    val col: Int = 0,
+    val widthDp: Float = 200f,
+    val heightDp: Float = 140f
+)
+
+enum class ExcelChartType {
+    COLUMN,
+    BAR,
+    LINE,
+    AREA,
+    PIE,
+    DOUGHNUT,
+    SCATTER
+}
+
+data class ExcelChartSeries(
+    val name: String,
+    val values: List<Double>,
+    val colorArgb: Long
+)
+
+data class ExcelChartModel(
+    val title: String = "",
+    val type: ExcelChartType = ExcelChartType.COLUMN,
+    val categories: List<String> = emptyList(),
+    val series: List<ExcelChartSeries> = emptyList(),
+    val showLegend: Boolean = true,
+    val showDataLabels: Boolean = false,
+    val categoryAxisTitle: String = "",
+    val valueAxisTitle: String = ""
 )
 
 data class ExcelSheetModel(
@@ -63,7 +119,11 @@ data class ExcelSheetModel(
     val rowHeightsDp: Map<Int, Float> = emptyMap(),
     val freezeRows: Int = 0,
     val freezeCols: Int = 0,
-    val embeddedImages: List<ExcelEmbeddedImage> = emptyList()
+    val embeddedImages: List<ExcelEmbeddedImage> = emptyList(),
+    val hiddenRows: Set<Int> = emptySet(),
+    val hiddenCols: Set<Int> = emptySet(),
+    val showGridlines: Boolean = true,
+    val charts: List<ExcelChartModel> = emptyList()
 ) {
     fun getCell(row: Int, col: Int): ExcelCell? = cells[cellKey(row, col)]
 }
@@ -73,7 +133,10 @@ data class ExcelWorkbookModel(
     val sheets: List<ExcelSheetModel>,
     val format: String = "XLSX", // "XLSX", "XLS", "CSV"
     val isReadOnlyLegacy: Boolean = false,
-    val sourceFile: File? = null
+    val sourceFile: File? = null,
+    val author: String = "",
+    val createdAt: String = "",
+    val modifiedAt: String = ""
 )
 
 fun cellKey(row: Int, col: Int): Long = (row.toLong() shl 20) or (col.toLong() and 0xFFFFFL)
