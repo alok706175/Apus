@@ -237,7 +237,7 @@ object PptxWriter {
                         PptShapeType.ROUNDED_RECT -> "roundRect"
                         PptShapeType.OVAL -> "ellipse"
                         PptShapeType.LINE -> "line"
-                        PptShapeType.RECTANGLE -> "rect"
+                        else -> "rect"
                     }
                     sb.append("""<p:sp><p:nvSpPr><p:cNvPr id="$id" name="Shape $id"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>""")
                     sb.append("""<p:spPr><a:xfrm><a:off x="$x" y="$y"/><a:ext cx="$w" cy="$h"/></a:xfrm><a:prstGeom prst="$prst"><a:avLst/></a:prstGeom>""")
@@ -273,6 +273,8 @@ object PptxWriter {
                     }
                     sb.append("</a:tbl></a:graphicData></a:graphic></p:graphicFrame>")
                 }
+
+                else -> Unit
             }
         }
 

@@ -216,7 +216,7 @@ object PptToPdfConverter {
                             PptShapeType.OVAL -> canvas.drawOval(rect, p)
                             PptShapeType.ROUNDED_RECT -> canvas.drawRoundRect(rect, 12f, 12f, p)
                             PptShapeType.LINE -> canvas.drawLine(l, t, r, b, p)
-                            PptShapeType.RECTANGLE -> canvas.drawRect(rect, p)
+                            else -> canvas.drawRect(rect, p)
                         }
                     }
                 }
@@ -295,6 +295,18 @@ object PptToPdfConverter {
                             }
                         }
                     }
+                }
+
+                is PptSlideElement.ChartElement -> {
+                    val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1E293B"); textSize = 10f }
+                    canvas.drawRect(rect, borderPaint)
+                    canvas.drawText(el.title.ifBlank { "Chart" }, l + 6f, t + 14f, tp)
+                }
+
+                is PptSlideElement.FallbackElement -> {
+                    val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#475569"); textSize = 9f }
+                    canvas.drawRect(rect, borderPaint)
+                    canvas.drawText("${el.title}: ${el.detail}".take(40), l + 6f, t + 14f, tp)
                 }
             }
         }

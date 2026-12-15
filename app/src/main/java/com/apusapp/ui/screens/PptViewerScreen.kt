@@ -1,78 +1,91 @@
 package com.apusapp.ui.screens
 
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
-import android.util.LruCache
-import android.view.WindowManager
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
-import androidx.compose.material.icons.automirrored.outlined.FormatAlignRight
-import androidx.compose.material.icons.automirrored.outlined.TextSnippet
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
-import com.apusapp.convert.*
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.apusapp.convert.PptPdfExportConfig
+import com.apusapp.convert.PptPdfScope
+import com.apusapp.convert.PptToPdfConverter
 import com.apusapp.ppt.*
-import com.apusapp.ui.components.CommonFileNameDialog
-import com.apusapp.utils.StorageLocationManager
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
-import java.text.DecimalFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.hypot
 
+/**
+ * Strictly READ-ONLY PowerPoint (.ppt / .pptx) Viewer.
+ * Never modifies or overwrites the source presentation file.
+ */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun PptViewerScreen(
@@ -83,39 +96,42 @@ fun PptViewerScreen(
     onLibraryUpdated: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current.density
 
-    var activeFile by remember(file.path) { mutableStateOf(file) }
+    val activeFile = file
     var presentation by remember(activeFile.path) { mutableStateOf<PptPresentationModel?>(null) }
     var isLoading by remember(activeFile.path) { mutableStateOf(true) }
     var errorMessage by remember(activeFile.path) { mutableStateOf<String?>(null) }
 
-    var isSlideshowMode by remember { mutableStateOf(false) }
-    var showSlideshowControls by remember { mutableStateOf(true) }
-    var isEditMode by remember { mutableStateOf(false) }
-    var hasUnsavedChanges by remember { mutableStateOf(false) }
-    var selectedElementId by remember { mutableStateOf<Long?>(null) }
+    var fitMode by rememberSaveable { mutableStateOf(PptLayoutEngine.FitMode.FIT_SCREEN) }
+    var slideZoom by rememberSaveable { mutableFloatStateOf(1f) }
+    var panOffsetX by remember { mutableFloatStateOf(0f) }
+    var panOffsetY by remember { mutableFloatStateOf(0f) }
+    var isFullScreen by rememberSaveable { mutableStateOf(false) }
 
-    var isDarkTheme by remember { mutableStateOf(false) }
-    var showThumbnails by remember { mutableStateOf(true) }
     var isSearchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var searchCaseSensitive by remember { mutableStateOf(false) }
     var currentMatchIdx by remember { mutableIntStateOf(0) }
 
-    var slideZoom by remember { mutableFloatStateOf(1f) }
-    var slideOffset by remember { mutableStateOf(Offset.Zero) }
-
     var showMoreMenu by remember { mutableStateOf(false) }
-    var showJumpDialog by remember { mutableStateOf(false) }
-    var showTextExtractDialog by remember { mutableStateOf(false) }
+    var showGoToSlideDialog by remember { mutableStateOf(false) }
+    var showOverviewSheet by remember { mutableStateOf(false) }
+    var showTextCopySheet by remember { mutableStateOf(false) }
+    var showNotesSheet by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
-    var showSaveConfirm by remember { mutableStateOf(false) }
-    var showSaveAsDialog by remember { mutableStateOf(false) }
-    var showExportPdfDialog by remember { mutableStateOf(false) }
+    var showPropertiesDialog by remember { mutableStateOf(false) }
     var isExportingPdf by remember { mutableStateOf(false) }
 
-    val thumbCache = remember(activeFile.path) {
-        object : LruCache<Int, Bitmap>(40) {}
+    var viewportWPt by remember { mutableFloatStateOf(360f) }
+    var viewportHPt by remember { mutableFloatStateOf(520f) }
+
+    DisposableEffect(activeFile.path) {
+        onDispose {
+            PptSlideRenderer.clearThumbnailCache()
+        }
     }
 
     LaunchedEffect(activeFile.path, sourceUri) {
@@ -130,7 +146,6 @@ fun PptViewerScreen(
         PptPresentationRepository.loadPresentation(readable).fold(
             onSuccess = { loaded ->
                 presentation = loaded
-                hasUnsavedChanges = false
                 isLoading = false
             },
             onFailure = { err ->
@@ -140,748 +155,553 @@ fun PptViewerScreen(
         )
     }
 
-    // Keep screen awake during slideshow
-    DisposableEffect(isSlideshowMode) {
-        val window = (context as? Activity)?.window
-        if (isSlideshowMode) {
-            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-        onDispose {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-    }
-
-    val slides = presentation?.slides.orEmpty()
+    val slides = presentation?.slides ?: emptyList()
     val pagerState = rememberPagerState(pageCount = { slides.size.coerceAtLeast(1) })
+    val thumbListState = rememberLazyListState()
     val activeSlideIndex = pagerState.currentPage.coerceIn(0, (slides.size - 1).coerceAtLeast(0))
     val activeSlide = slides.getOrNull(activeSlideIndex)
 
+    val searchMatches = remember(presentation, searchQuery, searchCaseSensitive) {
+        val pres = presentation ?: return@remember emptyList()
+        PptSearchEngine.search(pres, searchQuery, searchCaseSensitive)
+    }
+
     LaunchedEffect(activeSlideIndex) {
         slideZoom = 1f
-        slideOffset = Offset.Zero
-        selectedElementId = null
-    }
-
-    val searchMatchingSlides = remember(slides, searchQuery) {
-        if (searchQuery.isBlank()) emptyList()
-        else slides.mapIndexedNotNull { idx, sl ->
-            if (sl.extractAllText().contains(searchQuery, ignoreCase = true)) idx else null
+        panOffsetX = 0f
+        panOffsetY = 0f
+        if (slides.isNotEmpty() && activeSlideIndex in slides.indices) {
+            thumbListState.animateScrollToItem(activeSlideIndex)
         }
     }
 
-    LaunchedEffect(searchMatchingSlides, currentMatchIdx) {
-        if (searchMatchingSlides.isNotEmpty()) {
-            val target = searchMatchingSlides[currentMatchIdx.coerceIn(0, searchMatchingSlides.lastIndex)]
-            pagerState.animateScrollToPage(target)
-        }
-    }
-
-    val imageInsertLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null && activeSlide != null) {
-            scope.launch(Dispatchers.IO) {
-                val bytes = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
-                if (bytes != null && bytes.isNotEmpty()) {
-                    val imgEl = PptSlideElement.ImageElement(
-                        normLeft = 0.25f,
-                        normTop = 0.25f,
-                        normRight = 0.75f,
-                        normBottom = 0.75f,
-                        imageBytes = bytes,
-                        extension = "png"
-                    )
-                    withContext(Dispatchers.Main) {
-                        val pres = presentation ?: return@withContext
-                        val updatedSlides = pres.slides.toMutableList()
-                        updatedSlides[activeSlideIndex] = activeSlide.copy(elements = activeSlide.elements + imgEl)
-                        presentation = pres.copy(slides = updatedSlides)
-                        hasUnsavedChanges = true
-                        thumbCache.remove(activeSlideIndex)
-                    }
-                }
+    LaunchedEffect(searchMatches, currentMatchIdx) {
+        if (searchMatches.isNotEmpty()) {
+            val target = searchMatches[currentMatchIdx.coerceIn(0, searchMatches.lastIndex)]
+            if (target.slideIndex != pagerState.currentPage) {
+                pagerState.animateScrollToPage(target.slideIndex)
             }
         }
     }
 
-    fun mutateActiveSlide(transform: (PptSlideModel) -> PptSlideModel) {
-        val pres = presentation ?: return
-        val cur = pres.slides.getOrNull(activeSlideIndex) ?: return
-        val updated = pres.slides.toMutableList().apply { set(activeSlideIndex, transform(cur)) }
-        presentation = pres.copy(slides = updated)
-        hasUnsavedChanges = true
-        thumbCache.remove(activeSlideIndex)
-    }
-
-    fun mutateSelectedTextBox(transform: (PptSlideElement.TextBox) -> PptSlideElement.TextBox) {
-        val selId = selectedElementId ?: return
-        mutateActiveSlide { sl ->
-            sl.copy(
-                elements = sl.elements.map { el ->
-                    if (el.id == selId && el is PptSlideElement.TextBox) transform(el) else el
-                }
-            )
-        }
-    }
-
-    fun savePptx(destFile: File, overwriteOriginal: Boolean) {
-        val pres = presentation ?: return
-        scope.launch {
-            val temp = File(context.cacheDir, "ppt_save_${System.currentTimeMillis()}.pptx")
-            val res = PptxWriter.writePptx(pres, temp)
-            if (res.isSuccess) {
-                if (overwriteOriginal) {
-                    withContext(Dispatchers.IO) {
-                        temp.copyTo(destFile, overwrite = true)
-                        temp.delete()
-                    }
-                    hasUnsavedChanges = false
-                    onLibraryUpdated()
-                    Toast.makeText(context, "Saved ${destFile.name}", Toast.LENGTH_SHORT).show()
-                } else {
-                    val saved = withContext(Dispatchers.IO) {
-                        val out = StorageLocationManager.saveDocumentToStorage(
-                            context = context,
-                            sourceFile = temp,
-                            outputFileName = destFile.name,
-                            extension = "pptx",
-                            mimeType = PptPresentationRepository.PPTX_MIME
-                        )
-                        temp.delete()
-                        out
-                    }
-                    activeFile = saved
-                    presentation = pres.copy(format = "PPTX", isReadOnlyLegacy = false, sourceFile = saved)
-                    hasUnsavedChanges = false
-                    onLibraryUpdated()
-                    Toast.makeText(context, "Saved as ${saved.name}", Toast.LENGTH_SHORT).show()
-                }
+    val view = LocalView.current
+    DisposableEffect(isFullScreen, view) {
+        val window = generateSequence(view.context) { ctx ->
+            (ctx as? ContextWrapper)?.baseContext
+        }.filterIsInstance<Activity>().firstOrNull()?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        if (controller != null) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (isFullScreen) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
             } else {
-                Toast.makeText(context, "Save failed: ${res.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                controller.show(WindowInsetsCompat.Type.systemBars())
             }
+        }
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
     BackHandler {
         when {
-            isSlideshowMode -> isSlideshowMode = false
-            isEditMode -> isEditMode = false
+            showOverviewSheet -> showOverviewSheet = false
+            showTextCopySheet -> showTextCopySheet = false
+            showNotesSheet -> showNotesSheet = false
+            isSearchActive -> {
+                isSearchActive = false
+                searchQuery = ""
+            }
+            isFullScreen -> isFullScreen = false
             else -> onBack()
         }
     }
 
-    val slideAspectRatio = ((presentation?.slideWidthPt ?: 960f) / (presentation?.slideHeightPt ?: 540f).coerceAtLeast(1f))
-        .coerceIn(0.6f, 2.0f)
-
-    // Full-Screen Slideshow Mode
-    if (isSlideshowMode && slides.isNotEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = { showSlideshowControls = !showSlideshowControls })
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxSize()
-            ) { pageIdx ->
-                val sl = slides[pageIdx]
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    PptSlideSurface(
-                        slide = sl,
-                        aspectRatio = slideAspectRatio,
-                        searchQuery = "",
-                        isEditMode = false,
-                        selectedElementId = null,
-                        onSelectElement = {},
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(8.dp)
-                    )
-                }
-            }
-
-            AnimatedVisibility(
-                visible = showSlideshowControls,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(12.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = Color.Black.copy(alpha = 0.65f)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = "Slide ${activeSlideIndex + 1} / ${slides.size}",
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp
-                        )
-                        TextButton(onClick = { isSlideshowMode = false }) {
-                            Text("Exit", color = Color(0xFFFCA5A5), fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-        return
-    }
-
-    val bgColor = if (isDarkTheme) Color(0xFF111318) else Color(0xFFF3F4F6)
+    val accentOrange = Color(0xFFD97706)
+    val darkBg = Color(0xFF111827)
 
     Scaffold(
-        containerColor = bgColor,
+        containerColor = darkBg,
         topBar = {
-            Column {
-                TopAppBar(
-                    title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = activeFile.name,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = Color(0xFFEA580C).copy(alpha = 0.14f)
-                            ) {
+            AnimatedVisibility(visible = !isFullScreen) {
+                Column {
+                    TopAppBar(
+                        title = {
+                            Column {
                                 Text(
-                                    text = activeFile.extension.uppercase().ifBlank { "PPTX" },
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFEA580C),
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    text = presentation?.title ?: activeFile.nameWithoutExtension,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${presentation?.format ?: activeFile.extension.uppercase()} • Read-Only • ${(slideZoom * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                    },
-                    actions = {
-                        IconButton(onClick = { isSearchActive = !isSearchActive }) {
-                            Icon(Icons.Outlined.Search, contentDescription = "Search")
-                        }
-                        IconButton(onClick = { isSlideshowMode = true; showSlideshowControls = true }) {
-                            Icon(Icons.Outlined.PlayArrow, contentDescription = "Slideshow")
-                        }
-                        IconButton(onClick = { isEditMode = !isEditMode }) {
-                            Icon(
-                                imageVector = if (isEditMode) Icons.Filled.Edit else Icons.Outlined.Edit,
-                                contentDescription = "Edit",
-                                tint = if (isEditMode) MaterialTheme.colorScheme.primary else LocalContentColor.current
-                            )
-                        }
-                        Box {
-                            IconButton(onClick = { showMoreMenu = true }) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "More")
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                             }
-                            DropdownMenu(
-                                expanded = showMoreMenu,
-                                onDismissRequest = { showMoreMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Extract / Copy Slide Text") },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.TextSnippet, contentDescription = null) },
-                                    onClick = { showMoreMenu = false; showTextExtractDialog = true }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Export to PDF") },
-                                    leadingIcon = { Icon(Icons.Outlined.PictureAsPdf, contentDescription = null) },
-                                    onClick = { showMoreMenu = false; showExportPdfDialog = true }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Save As PPTX") },
-                                    leadingIcon = { Icon(Icons.Outlined.SaveAs, contentDescription = null) },
-                                    onClick = { showMoreMenu = false; showSaveAsDialog = true }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (isDarkTheme) "Light Theme" else "Dark Theme") },
-                                    leadingIcon = { Icon(if (isDarkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, contentDescription = null) },
-                                    onClick = { showMoreMenu = false; isDarkTheme = !isDarkTheme }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Share") },
-                                    leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
-                                    onClick = { showMoreMenu = false; sharePptFile(context, activeFile) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Presentation Info") },
-                                    leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
-                                    onClick = { showMoreMenu = false; showInfoDialog = true }
-                                )
+                        },
+                        actions = {
+                            IconButton(onClick = { isSearchActive = !isSearchActive }) {
+                                Icon(Icons.Default.Search, contentDescription = "Find in presentation")
                             }
-                        }
-                    }
-                )
-
-                // Search Bar
-                AnimatedVisibility(visible = isSearchActive) {
-                    Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it; currentMatchIdx = 0 },
-                                placeholder = { Text("Search across slides...") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp)
-                            )
-                            if (searchMatchingSlides.isNotEmpty()) {
-                                Text("${currentMatchIdx + 1}/${searchMatchingSlides.size}", fontSize = 12.sp)
-                                IconButton(
-                                    onClick = { currentMatchIdx = (currentMatchIdx - 1 + searchMatchingSlides.size) % searchMatchingSlides.size },
-                                    modifier = Modifier.size(30.dp)
-                                ) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Prev") }
-                                IconButton(
-                                    onClick = { currentMatchIdx = (currentMatchIdx + 1) % searchMatchingSlides.size },
-                                    modifier = Modifier.size(30.dp)
-                                ) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Next") }
+                            IconButton(onClick = { isFullScreen = true }) {
+                                Icon(Icons.Outlined.Fullscreen, contentDescription = "Full screen")
                             }
-                            IconButton(
-                                onClick = { isSearchActive = false; searchQuery = "" },
-                                modifier = Modifier.size(30.dp)
-                            ) { Icon(Icons.Default.Close, contentDescription = "Close") }
-                        }
-                    }
-                }
-
-                // Edit Mode Toolbar
-                AnimatedVisibility(visible = isEditMode && activeSlide != null) {
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, tonalElevation = 2.dp) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    val pres = presentation ?: return@OutlinedButton
-                                    val newSlide = PptSlideModel(
-                                        index = pres.slides.size,
-                                        elements = listOf(
-                                            PptSlideElement.TextBox(
-                                                normLeft = 0.1f, normTop = 0.15f, normRight = 0.9f, normBottom = 0.35f,
-                                                paragraphs = listOf(PptParagraph(runs = listOf(PptTextRun("New Slide Title", isBold = true, fontSizeSp = 24f))))
-                                            )
+                            Box {
+                                IconButton(onClick = { showMoreMenu = true }) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "More options")
+                                }
+                                DropdownMenu(
+                                    expanded = showMoreMenu,
+                                    onDismissRequest = { showMoreMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Find in Presentation") },
+                                        leadingIcon = { Icon(Icons.Default.Search, null) },
+                                        onClick = { showMoreMenu = false; isSearchActive = true }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Go to Slide") },
+                                        leadingIcon = { Icon(Icons.Outlined.MyLocation, null) },
+                                        onClick = { showMoreMenu = false; showGoToSlideDialog = true }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Slide Overview") },
+                                        leadingIcon = { Icon(Icons.Outlined.GridView, null) },
+                                        onClick = { showMoreMenu = false; showOverviewSheet = true }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Select & Copy Text") },
+                                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                                        onClick = { showMoreMenu = false; showTextCopySheet = true }
+                                    )
+                                    if (!activeSlide?.notesText.isNullOrBlank()) {
+                                        DropdownMenuItem(
+                                            text = { Text("Speaker Notes") },
+                                            leadingIcon = { Icon(Icons.Outlined.SpeakerNotes, null) },
+                                            onClick = { showMoreMenu = false; showNotesSheet = true }
                                         )
-                                    )
-                                    val insertAt = (activeSlideIndex + 1).coerceIn(0, pres.slides.size)
-                                    val list = pres.slides.toMutableList().apply { add(insertAt, newSlide) }
-                                    presentation = pres.copy(slides = list)
-                                    hasUnsavedChanges = true
-                                    scope.launch { pagerState.animateScrollToPage(insertAt) }
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) { Text("+Slide", fontSize = 11.sp) }
-
-                            OutlinedButton(
-                                onClick = {
-                                    val pres = presentation ?: return@OutlinedButton
-                                    val cur = pres.slides.getOrNull(activeSlideIndex) ?: return@OutlinedButton
-                                    val copySlide = cur.copy(id = System.nanoTime())
-                                    val insertAt = activeSlideIndex + 1
-                                    val list = pres.slides.toMutableList().apply { add(insertAt, copySlide) }
-                                    presentation = pres.copy(slides = list)
-                                    hasUnsavedChanges = true
-                                    scope.launch { pagerState.animateScrollToPage(insertAt) }
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) { Text("Dup", fontSize = 11.sp) }
-
-                            if (slides.size > 1) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val pres = presentation ?: return@OutlinedButton
-                                        val list = pres.slides.toMutableList().apply { removeAt(activeSlideIndex) }
-                                        presentation = pres.copy(slides = list)
-                                        hasUnsavedChanges = true
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                ) { Text("Del Slide", fontSize = 11.sp, color = MaterialTheme.colorScheme.error) }
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    val newBox = PptSlideElement.TextBox(
-                                        normLeft = 0.15f, normTop = 0.40f, normRight = 0.85f, normBottom = 0.60f,
-                                        paragraphs = listOf(PptParagraph(runs = listOf(PptTextRun("Tap to edit text", fontSizeSp = 16f))))
-                                    )
-                                    mutateActiveSlide { sl -> sl.copy(elements = sl.elements + newBox) }
-                                    selectedElementId = newBox.id
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) { Text("+Text", fontSize = 11.sp) }
-
-                            OutlinedButton(
-                                onClick = { imageInsertLauncher.launch(arrayOf("image/*")) },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) { Text("+Image", fontSize = 11.sp) }
-
-                            OutlinedButton(
-                                onClick = {
-                                    val shape = PptSlideElement.ShapeElement(
-                                        normLeft = 0.35f, normTop = 0.35f, normRight = 0.65f, normBottom = 0.65f,
-                                        shapeType = PptShapeType.ROUNDED_RECT,
-                                        fillColorArgb = 0xFFDBEAFEL,
-                                        borderColorArgb = 0xFF2563EBL
-                                    )
-                                    mutateActiveSlide { sl -> sl.copy(elements = sl.elements + shape) }
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) { Text("+Shape", fontSize = 11.sp) }
-
-                            IconButton(onClick = {
-                                mutateSelectedTextBox { tb ->
-                                    tb.copy(paragraphs = tb.paragraphs.map { p -> p.copy(runs = p.runs.map { r -> r.copy(isBold = !r.isBold) }) })
-                                }
-                            }) { Icon(Icons.Outlined.FormatBold, contentDescription = "Bold") }
-
-                            IconButton(onClick = {
-                                mutateSelectedTextBox { tb ->
-                                    tb.copy(paragraphs = tb.paragraphs.map { p -> p.copy(runs = p.runs.map { r -> r.copy(isItalic = !r.isItalic) }) })
-                                }
-                            }) { Icon(Icons.Outlined.FormatItalic, contentDescription = "Italic") }
-
-                            IconButton(onClick = {
-                                mutateSelectedTextBox { tb ->
-                                    tb.copy(paragraphs = tb.paragraphs.map { p -> p.copy(alignment = PptAlignment.CENTER) })
-                                }
-                            }) { Icon(Icons.Outlined.FormatAlignCenter, contentDescription = "Center") }
-
-                            IconButton(onClick = {
-                                mutateActiveSlide { sl ->
-                                    val nextBg = when (sl.backgroundColorArgb) {
-                                        0xFFFFFFFFL -> 0xFFF0F9FFL
-                                        0xFFF0F9FFL -> 0xFFFEFCE8L
-                                        0xFFFEFCE8L -> 0xFF1E293BL
-                                        else -> 0xFFFFFFFFL
                                     }
-                                    sl.copy(backgroundColorArgb = nextBg, gradientEndColorArgb = null)
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Fit to Screen") },
+                                        onClick = { showMoreMenu = false; fitMode = PptLayoutEngine.FitMode.FIT_SCREEN; slideZoom = 1f; panOffsetX = 0f; panOffsetY = 0f }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Fit Width") },
+                                        onClick = { showMoreMenu = false; fitMode = PptLayoutEngine.FitMode.FIT_WIDTH; slideZoom = 1f; panOffsetX = 0f; panOffsetY = 0f }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Fit Height") },
+                                        onClick = { showMoreMenu = false; fitMode = PptLayoutEngine.FitMode.FIT_HEIGHT; slideZoom = 1f; panOffsetX = 0f; panOffsetY = 0f }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Reset Zoom") },
+                                        onClick = { showMoreMenu = false; slideZoom = 1f; panOffsetX = 0f; panOffsetY = 0f }
+                                    )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Open With") },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null) },
+                                        onClick = { showMoreMenu = false; openPptWithOtherApp(context, activeFile) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Print") },
+                                        leadingIcon = { Icon(Icons.Outlined.Print, null) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            val pres = presentation ?: return@DropdownMenuItem
+                                            scope.launch {
+                                                isExportingPdf = true
+                                                val res = PptToPdfConverter.convertPresentationToPdf(context, pres)
+                                                isExportingPdf = false
+                                                res.onSuccess { printPptPdfFile(context, it.outputFile) }
+                                                    .onFailure { Toast.makeText(context, it.message ?: "Print failed", Toast.LENGTH_LONG).show() }
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Export to PDF") },
+                                        leadingIcon = { Icon(Icons.Outlined.PictureAsPdf, null) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            val pres = presentation ?: return@DropdownMenuItem
+                                            scope.launch {
+                                                isExportingPdf = true
+                                                val res = PptToPdfConverter.convertPresentationToPdf(context, pres)
+                                                isExportingPdf = false
+                                                res.onSuccess {
+                                                    onLibraryUpdated()
+                                                    Toast.makeText(context, "Exported ${it.outputFile.name}", Toast.LENGTH_SHORT).show()
+                                                    onOpenPdf(it.outputFile)
+                                                }.onFailure {
+                                                    Toast.makeText(context, it.message ?: "Export failed", Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Share") },
+                                        leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                                        onClick = { showMoreMenu = false; sharePptFile(context, activeFile) }
+                                    )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("File Information") },
+                                        leadingIcon = { Icon(Icons.Outlined.Info, null) },
+                                        onClick = { showMoreMenu = false; showInfoDialog = true }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Presentation Properties") },
+                                        leadingIcon = { Icon(Icons.Outlined.Description, null) },
+                                        onClick = { showMoreMenu = false; showPropertiesDialog = true }
+                                    )
                                 }
-                            }) { Icon(Icons.Outlined.FormatColorFill, contentDescription = "Slide Background") }
+                            }
+                        }
+                    )
 
-                            Button(
-                                onClick = {
-                                    if (presentation?.isReadOnlyLegacy == true) showSaveAsDialog = true
-                                    else showSaveConfirm = true
-                                },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
-                            ) { Text(if (presentation?.isReadOnlyLegacy == true) "Save PPTX" else "Save", fontSize = 12.sp) }
+                    AnimatedVisibility(visible = isSearchActive) {
+                        Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it; currentMatchIdx = 0 },
+                                    placeholder = { Text("Find in presentation...") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                FilterChip(
+                                    selected = searchCaseSensitive,
+                                    onClick = { searchCaseSensitive = !searchCaseSensitive; currentMatchIdx = 0 },
+                                    label = { Text("Aa", fontSize = 11.sp) }
+                                )
+                                if (searchMatches.isNotEmpty()) {
+                                    Text("${currentMatchIdx + 1}/${searchMatches.size}", style = MaterialTheme.typography.labelMedium)
+                                    IconButton(
+                                        onClick = { currentMatchIdx = (currentMatchIdx - 1 + searchMatches.size) % searchMatches.size },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Previous")
+                                    }
+                                    IconButton(
+                                        onClick = { currentMatchIdx = (currentMatchIdx + 1) % searchMatches.size },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Next")
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { isSearchActive = false; searchQuery = "" },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Close search")
+                                }
+                            }
                         }
                     }
                 }
             }
         },
         bottomBar = {
-            if (!isLoading && errorMessage == null && slides.isNotEmpty()) {
+            AnimatedVisibility(visible = !isFullScreen && !isLoading && errorMessage == null && slides.isNotEmpty()) {
+                val pres = presentation!!
                 Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 4.dp) {
-                    Column(modifier = Modifier.navigationBarsPadding()) {
-                        if (showThumbnails) {
-                            LazyRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 8.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                itemsIndexed(slides, key = { idx, s -> "${s.id}_$idx" }) { idx, sl ->
-                                    val isCurrent = idx == activeSlideIndex
-                                    var thumbBmp by remember(sl.id, idx) { mutableStateOf(thumbCache.get(idx)) }
-                                    LaunchedEffect(sl.id, idx) {
-                                        if (thumbBmp == null) {
-                                            val bmp = withContext(Dispatchers.IO) {
-                                                val w = 220
-                                                val h = (w / slideAspectRatio).toInt().coerceIn(100, 260)
-                                                val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                                                val c = android.graphics.Canvas(b)
-                                                PptToPdfConverter.drawSlideOnCanvas(c, sl, 0f, 0f, w.toFloat(), h.toFloat(), true)
-                                                thumbCache.put(idx, b)
-                                                b
-                                            }
-                                            thumbBmp = bmp
-                                        }
+                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        // Slide Thumbnail Strip
+                        LazyRow(
+                            state = thumbListState,
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                        ) {
+                            itemsIndexed(slides) { idx, slide ->
+                                val isCurrent = idx == activeSlideIndex
+                                val thumbKey = "${activeFile.path}#${slide.id}#thumb"
+                                var thumbBmp by remember(thumbKey) { mutableStateOf<Bitmap?>(PptSlideRenderer.getCachedThumbnail(thumbKey)) }
+                                LaunchedEffect(thumbKey) {
+                                    if (thumbBmp == null) {
+                                        thumbBmp = PptSlideRenderer.renderThumbnailBitmap(
+                                            cacheKey = thumbKey,
+                                            slide = slide,
+                                            slideWidthPt = pres.slideWidthPt,
+                                            slideHeightPt = pres.slideHeightPt,
+                                            targetWidthPx = 200
+                                        )
                                     }
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier
-                                            .width(88.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .border(
-                                                width = if (isCurrent) 2.5.dp else 1.dp,
-                                                color = if (isCurrent) Color(0xFFEA580C) else Color(0xFFCBD5E1),
-                                                shape = RoundedCornerShape(8.dp)
-                                            )
-                                            .clickable { scope.launch { pagerState.animateScrollToPage(idx) } }
-                                            .padding(3.dp)
+                                }
+                                val aspect = (pres.slideWidthPt / pres.slideHeightPt.coerceAtLeast(1f)).coerceIn(0.5f, 2.5f)
+                                Box(
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .aspectRatio(aspect)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(slide.backgroundColorArgb))
+                                        .border(
+                                            width = if (isCurrent) 2.dp else 1.dp,
+                                            color = if (isCurrent) accentOrange else Color(0xFFCBD5E1),
+                                            shape = RoundedCornerShape(6.dp)
+                                        )
+                                        .clickable { scope.launch { pagerState.animateScrollToPage(idx) } }
+                                ) {
+                                    if (thumbBmp != null && !thumbBmp!!.isRecycled) {
+                                        Image(
+                                            bitmap = thumbBmp!!.asImageBitmap(),
+                                            contentDescription = "Slide ${idx + 1}",
+                                            contentScale = ContentScale.FillBounds,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    Surface(
+                                        color = if (isCurrent) accentOrange else Color.Black.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(topEnd = 4.dp),
+                                        modifier = Modifier.align(Alignment.BottomStart)
                                     ) {
-                                        if (thumbBmp != null) {
-                                            Image(
-                                                bitmap = thumbBmp!!.asImageBitmap(),
-                                                contentDescription = "Slide ${idx + 1}",
-                                                contentScale = ContentScale.Fit,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .aspectRatio(slideAspectRatio)
-                                            )
-                                        } else {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .aspectRatio(slideAspectRatio)
-                                                    .background(Color(0xFFE2E8F0))
-                                            )
-                                        }
-                                        Text("${idx + 1}", fontSize = 10.sp, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal)
+                                        Text(
+                                            text = "${idx + 1}",
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
                                     }
                                 }
                             }
                         }
 
+                        // Compact Navigation & Zoom Bar
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     enabled = activeSlideIndex > 0,
                                     onClick = { scope.launch { pagerState.animateScrollToPage(activeSlideIndex - 1) } },
                                     modifier = Modifier.size(32.dp)
-                                ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Prev Slide", modifier = Modifier.size(18.dp)) }
-
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous slide")
+                                }
                                 Text(
-                                    text = "Slide ${activeSlideIndex + 1} / ${slides.size}" + if (hasUnsavedChanges) " •" else "",
+                                    text = "Slide ${activeSlideIndex + 1} / ${slides.size}" + if (activeSlide?.isHidden == true) " (Hidden)" else "",
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp,
                                     modifier = Modifier
-                                        .clickable { showJumpDialog = true }
+                                        .clickable { showGoToSlideDialog = true }
                                         .padding(horizontal = 8.dp)
                                 )
-
                                 IconButton(
                                     enabled = activeSlideIndex < slides.lastIndex,
                                     onClick = { scope.launch { pagerState.animateScrollToPage(activeSlideIndex + 1) } },
                                     modifier = Modifier.size(32.dp)
-                                ) { Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Next Slide", modifier = Modifier.size(18.dp)) }
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next slide")
+                                }
                             }
 
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = { showThumbnails = !showThumbnails },
-                                    modifier = Modifier.size(32.dp)
-                                ) { Icon(Icons.Outlined.ViewCarousel, contentDescription = "Thumbnails", modifier = Modifier.size(18.dp)) }
-
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 IconButton(
                                     onClick = {
-                                        slideZoom = 1f
-                                        slideOffset = Offset.Zero
+                                        slideZoom = (slideZoom - 0.25f).coerceIn(1f, 3f)
+                                        if (slideZoom <= 1.02f) { panOffsetX = 0f; panOffsetY = 0f }
                                     },
-                                    modifier = Modifier.size(32.dp)
-                                ) { Icon(Icons.Outlined.FitScreen, contentDescription = "Reset Zoom", modifier = Modifier.size(18.dp)) }
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Remove, contentDescription = "Zoom out", modifier = Modifier.size(16.dp))
+                                }
+                                Text(
+                                    text = "${(slideZoom * 100).toInt()}%",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clickable { slideZoom = 1f; panOffsetX = 0f; panOffsetY = 0f }
+                                        .padding(horizontal = 4.dp)
+                                )
+                                IconButton(
+                                    onClick = { slideZoom = (slideZoom + 0.25f).coerceIn(1f, 3f) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = "Zoom in", modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    ) { padding ->
+    ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .clipToBounds()
-                .pointerInput(isEditMode) {
-                    if (!isEditMode) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                if (slideZoom > 1.2f) {
-                                    slideZoom = 1f
-                                    slideOffset = Offset.Zero
-                                } else {
-                                    slideZoom = 2.0f
-                                }
-                            }
-                        )
-                    }
+                .padding(innerPadding)
+                .onSizeChanged { sz ->
+                    viewportWPt = sz.width / density
+                    viewportHPt = sz.height / density
                 }
-                .pointerInput(isEditMode) {
-                    if (!isEditMode) {
-                        awaitEachGesture {
-                            var prevSpan = 0f
-                            var prevCount = 0
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                val pressed = ev.changes.filter { it.pressed }
-                                if (pressed.isEmpty()) break
-                                if (pressed.size >= 2) {
-                                    val centroid = pressed.fold(Offset.Zero) { acc, c -> acc + c.position } / pressed.size.toFloat()
-                                    val span = pressed.fold(0f) { acc, c -> acc + (c.position - centroid).getDistance() } / pressed.size.toFloat()
-                                    if (prevCount >= 2 && prevSpan > 8f && span > 8f) {
-                                        slideZoom = (slideZoom * (span / prevSpan)).coerceIn(1f, 3f)
-                                        if (slideZoom <= 1.02f) {
-                                            slideZoom = 1f
-                                            slideOffset = Offset.Zero
-                                        }
-                                    }
-                                    prevSpan = span
-                                    prevCount = pressed.size
-                                    pressed.forEach { it.consume() }
-                                } else if (slideZoom > 1.05f && pressed.size == 1) {
-                                    val ch = pressed[0]
-                                    val pan = ch.position - ch.previousPosition
-                                    if (pan.getDistance() > 0.5f) {
-                                        val maxX = (size.width * (slideZoom - 1f)) / 2f
-                                        val maxY = (size.height * (slideZoom - 1f)) / 2f
-                                        slideOffset = Offset(
-                                            (slideOffset.x + pan.x).coerceIn(-maxX, maxX),
-                                            (slideOffset.y + pan.y).coerceIn(-maxY, maxY)
-                                        )
-                                        ch.consume()
-                                    }
-                                    prevCount = 1
-                                } else {
-                                    prevCount = pressed.size
-                                    prevSpan = 0f
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyDown) {
+                        when (keyEvent.key) {
+                            Key.DirectionRight, Key.PageDown -> {
+                                if (activeSlideIndex < slides.lastIndex) {
+                                    scope.launch { pagerState.animateScrollToPage(activeSlideIndex + 1) }
+                                    true
+                                } else false
+                            }
+                            Key.DirectionLeft, Key.PageUp -> {
+                                if (activeSlideIndex > 0) {
+                                    scope.launch { pagerState.animateScrollToPage(activeSlideIndex - 1) }
+                                    true
+                                } else false
+                            }
+                            else -> false
+                        }
+                    } else false
+                }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        var prevDist = 0f
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size >= 2) {
+                                val d = hypot(
+                                    pressed[0].position.x - pressed[1].position.x,
+                                    pressed[0].position.y - pressed[1].position.y
+                                )
+                                if (prevDist > 10f && d > 10f) {
+                                    slideZoom = (slideZoom * (d / prevDist)).coerceIn(1f, 3f)
+                                    if (slideZoom <= 1.02f) { panOffsetX = 0f; panOffsetY = 0f }
                                 }
+                                prevDist = d
+                                pressed.forEach { it.consume() }
+                            } else {
+                                prevDist = 0f
+                                if (pressed.isEmpty()) break
                             }
                         }
                     }
-                },
-            contentAlignment = Alignment.Center
+                }
+                .pointerInput(slideZoom) {
+                    if (slideZoom > 1.05f) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            val maxPan = 500f * slideZoom
+                            panOffsetX = (panOffsetX + dragAmount.x).coerceIn(-maxPan, maxPan)
+                            panOffsetY = (panOffsetY + dragAmount.y).coerceIn(-maxPan, maxPan)
+                        }
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (slideZoom > 1.15f) {
+                                slideZoom = 1f
+                                panOffsetX = 0f
+                                panOffsetY = 0f
+                            } else {
+                                slideZoom = 1.75f
+                            }
+                        }
+                    )
+                }
         ) {
             when {
                 isLoading -> {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        CircularProgressIndicator()
-                        Text("Loading presentation...")
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(color = accentOrange)
+                        Text("Loading presentation...", color = Color.White)
                     }
                 }
-
                 errorMessage != null -> {
-                    Card(modifier = Modifier.padding(24.dp), shape = RoundedCornerShape(16.dp)) {
-                        Column(modifier = Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(44.dp))
-                            Text("Unable to Open Presentation", fontWeight = FontWeight.Bold)
-                            Text(errorMessage ?: "", textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)
-                            Button(onClick = onBack) { Text("Go Back") }
-                        }
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(Icons.Outlined.ErrorOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(48.dp))
+                        Text(errorMessage!!, color = Color.White, textAlign = TextAlign.Center)
+                        Button(onClick = onBack) { Text("Go Back") }
                     }
                 }
-
-                slides.isNotEmpty() -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        // Inline editor for selected TextBox in Edit Mode
-                        if (isEditMode && selectedElementId != null && activeSlide != null) {
-                            val tb = activeSlide.elements.find { it.id == selectedElementId } as? PptSlideElement.TextBox
-                            if (tb != null) {
-                                var draft by remember(tb.id) { mutableStateOf(tb.plainText()) }
-                                Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        OutlinedTextField(
-                                            value = draft,
-                                            onValueChange = { newText ->
-                                                draft = newText
-                                                val baseRun = tb.paragraphs.firstOrNull()?.runs?.firstOrNull() ?: PptTextRun("")
-                                                mutateSelectedTextBox { box ->
-                                                    val lines = newText.split('\n')
-                                                    box.copy(
-                                                        paragraphs = lines.map { line ->
-                                                            PptParagraph(runs = listOf(baseRun.copy(text = line)))
-                                                        }
-                                                    )
-                                                }
-                                            },
-                                            label = { Text("Edit TextBox") },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        IconButton(onClick = { selectedElementId = null }) {
-                                            Icon(Icons.Default.Check, contentDescription = "Done")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalPager(
-                            state = pagerState,
-                            userScrollEnabled = (!isEditMode && slideZoom <= 1.05f),
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                        ) { pageIdx ->
-                            val sl = slides[pageIdx]
-                            Box(
+                presentation != null && slides.isNotEmpty() -> {
+                    val pres = presentation!!
+                    val metrics = PptLayoutEngine.computeFitMetrics(
+                        slideWidthPt = pres.slideWidthPt,
+                        slideHeightPt = pres.slideHeightPt,
+                        availableWidthPt = (viewportWPt - 24f).coerceAtLeast(100f),
+                        availableHeightPt = (viewportHPt - 24f).coerceAtLeast(100f),
+                        fitMode = fitMode
+                    )
+                    HorizontalPager(
+                        state = pagerState,
+                        userScrollEnabled = slideZoom <= 1.05f,
+                        modifier = Modifier.fillMaxSize()
+                    ) { pIdx ->
+                        val s = slides[pIdx]
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            PptSlideCanvas(
+                                slide = s,
+                                slideWidthPt = pres.slideWidthPt,
+                                slideHeightPt = pres.slideHeightPt,
+                                searchQuery = searchQuery,
+                                searchCaseSensitive = searchCaseSensitive,
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(14.dp)
-                                    .graphicsLayer {
-                                        scaleX = slideZoom
-                                        scaleY = slideZoom
-                                        translationX = slideOffset.x
-                                        translationY = slideOffset.y
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                SelectionContainer {
-                                    PptSlideSurface(
-                                        slide = sl,
-                                        aspectRatio = slideAspectRatio,
-                                        searchQuery = searchQuery,
-                                        isEditMode = isEditMode,
-                                        selectedElementId = selectedElementId,
-                                        onSelectElement = { id -> selectedElementId = id },
-                                        modifier = Modifier.fillMaxWidth()
+                                    .size(width = metrics.displayWidthPt.dp, height = metrics.displayHeightPt.dp)
+                                    .graphicsLayer(
+                                        scaleX = slideZoom,
+                                        scaleY = slideZoom,
+                                        translationX = panOffsetX,
+                                        translationY = panOffsetY
                                     )
-                                }
-                            }
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                        }
+                    }
+
+                    if (isFullScreen) {
+                        SmallFloatingActionButton(
+                            onClick = { isFullScreen = false },
+                            modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
+                        ) {
+                            Icon(Icons.Outlined.FullscreenExit, contentDescription = "Exit full screen")
                         }
                     }
                 }
             }
 
             if (isExportingPdf) {
-                Surface(modifier = Modifier.fillMaxSize(), color = Color.Black.copy(alpha = 0.35f)) {
+                Surface(color = Color.Black.copy(alpha = 0.5f), modifier = Modifier.fillMaxSize()) {
                     Box(contentAlignment = Alignment.Center) {
-                        Card(shape = RoundedCornerShape(16.dp)) {
-                            Row(modifier = Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                                Text("Exporting slides to PDF...")
+                        Card(shape = RoundedCornerShape(14.dp)) {
+                            Row(
+                                modifier = Modifier.padding(20.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                CircularProgressIndicator(color = accentOrange, modifier = Modifier.size(24.dp))
+                                Text("Exporting PDF...")
                             }
                         }
                     }
@@ -890,323 +710,259 @@ fun PptViewerScreen(
         }
     }
 
-    if (showJumpDialog && slides.isNotEmpty()) {
-        var pageInput by remember { mutableStateOf("${activeSlideIndex + 1}") }
+    if (showGoToSlideDialog) {
+        var slideInput by remember { mutableStateOf("${activeSlideIndex + 1}") }
         AlertDialog(
-            onDismissRequest = { showJumpDialog = false },
-            title = { Text("Go To Slide", fontWeight = FontWeight.Bold) },
+            onDismissRequest = { showGoToSlideDialog = false },
+            title = { Text("Go To Slide") },
             text = {
                 OutlinedTextField(
-                    value = pageInput,
-                    onValueChange = { pageInput = it.filter(Char::isDigit) },
-                    label = { Text("Slide (1 - ${slides.size})") },
+                    value = slideInput,
+                    onValueChange = { slideInput = it.filter(Char::isDigit) },
+                    label = { Text("Slide Number (1..${slides.size})") },
                     singleLine = true
                 )
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        val num = pageInput.toIntOrNull()
-                        if (num != null && num in 1..slides.size) {
-                            showJumpDialog = false
-                            scope.launch { pagerState.animateScrollToPage(num - 1) }
+                Button(onClick = {
+                    val num = slideInput.toIntOrNull()?.minus(1)
+                    if (num != null && num in slides.indices) {
+                        showGoToSlideDialog = false
+                        scope.launch { pagerState.animateScrollToPage(num) }
+                    } else {
+                        Toast.makeText(context, "Invalid slide number", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("Go") }
+            },
+            dismissButton = { TextButton(onClick = { showGoToSlideDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showOverviewSheet && presentation != null) {
+        val pres = presentation!!
+        ModalBottomSheet(onDismissRequest = { showOverviewSheet = false }) {
+            Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.8f).padding(16.dp)) {
+                Text("Slide Overview (${slides.size} slides)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(12.dp))
+                val aspect = (pres.slideWidthPt / pres.slideHeightPt.coerceAtLeast(1f)).coerceIn(0.5f, 2.5f)
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 140.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    itemsIndexed(slides) { idx, slide ->
+                        val isCur = idx == activeSlideIndex
+                        val thumbKey = "${activeFile.path}#${slide.id}#thumb"
+                        var bmp by remember(thumbKey) { mutableStateOf<Bitmap?>(PptSlideRenderer.getCachedThumbnail(thumbKey)) }
+                        LaunchedEffect(thumbKey) {
+                            if (bmp == null) {
+                                bmp = PptSlideRenderer.renderThumbnailBitmap(thumbKey, slide, pres.slideWidthPt, pres.slideHeightPt, 240)
+                            }
+                        }
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(BorderStroke(if (isCur) 2.dp else 1.dp, if (isCur) accentOrange else Color(0xFFCBD5E1)), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    showOverviewSheet = false
+                                    scope.launch { pagerState.animateScrollToPage(idx) }
+                                }
+                                .padding(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(aspect)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(slide.backgroundColorArgb))
+                            ) {
+                                if (bmp != null && !bmp!!.isRecycled) {
+                                    Image(bmp!!.asImageBitmap(), contentDescription = "Slide ${idx + 1}", contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
+                                }
+                            }
+                            Text(
+                                text = "Slide ${idx + 1}" + if (slide.isHidden) " (Hidden)" else "",
+                                fontSize = 11.sp,
+                                fontWeight = if (isCur) FontWeight.Bold else FontWeight.Normal
+                            )
                         }
                     }
-                ) { Text("Go") }
-            },
-            dismissButton = { TextButton(onClick = { showJumpDialog = false }) { Text("Cancel") } }
-        )
-    }
-
-    if (showTextExtractDialog && activeSlide != null) {
-        val extracted = remember(activeSlide) {
-            activeSlide.extractAllText().ifBlank { "No text content detected on this slide." }
-        }
-        AlertDialog(
-            onDismissRequest = { showTextExtractDialog = false },
-            title = { Text("Slide ${activeSlideIndex + 1} Text", fontWeight = FontWeight.Bold) },
-            text = {
-                SelectionContainer {
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        Text(extracted, style = MaterialTheme.typography.bodyMedium)
-                    }
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("Slide Text", extracted))
-                        Toast.makeText(context, "Copied slide text", Toast.LENGTH_SHORT).show()
-                        showTextExtractDialog = false
-                    }
-                ) { Text("Copy") }
-            },
-            dismissButton = { TextButton(onClick = { showTextExtractDialog = false }) { Text("Close") } }
-        )
-    }
-
-    if (showSaveConfirm) {
-        AlertDialog(
-            onDismissRequest = { showSaveConfirm = false },
-            title = { Text("Save Presentation?") },
-            text = { Text("Overwrite '${activeFile.name}' or save as a new PPTX copy?") },
-            confirmButton = { TextButton(onClick = { showSaveConfirm = false; savePptx(activeFile, true) }) { Text("Overwrite") } },
-            dismissButton = { TextButton(onClick = { showSaveConfirm = false; showSaveAsDialog = true }) { Text("Save As Copy") } }
-        )
-    }
-
-    if (showSaveAsDialog) {
-        CommonFileNameDialog(
-            initialFileName = "${activeFile.nameWithoutExtension}_edited.pptx",
-            title = "Save Presentation (.pptx)",
-            confirmButtonText = "Save",
-            confirmButtonIcon = Icons.Default.Save,
-            onDismiss = { showSaveAsDialog = false },
-            onConfirm = { name ->
-                showSaveAsDialog = false
-                val clean = if (name.endsWith(".pptx", true)) name else "$name.pptx"
-                savePptx(File(activeFile.parentFile ?: context.cacheDir, clean), overwriteOriginal = false)
             }
-        )
+        }
     }
 
-    if (showExportPdfDialog && presentation != null) {
-        PptPdfSettingsDialog(
-            slideCount = slides.size,
-            activeSlideIndex = activeSlideIndex,
-            onDismiss = { showExportPdfDialog = false },
-            onExport = { cfg ->
-                showExportPdfDialog = false
-                isExportingPdf = true
-                scope.launch {
-                    val res = PptToPdfConverter.convertPresentationToPdf(context, presentation!!, cfg)
-                    isExportingPdf = false
-                    res.fold(
-                        onSuccess = { pdfRes ->
-                            onLibraryUpdated()
-                            Toast.makeText(context, "Exported ${pdfRes.outputFile.name}", Toast.LENGTH_SHORT).show()
-                            onOpenPdf(pdfRes.outputFile)
+    if (showTextCopySheet && presentation != null) {
+        val slideText = activeSlide?.extractAllText().orEmpty()
+        val allText = presentation!!.slides.mapIndexedNotNull { idx, s ->
+            val t = s.extractAllText()
+            if (t.isBlank()) null else "— Slide ${idx + 1} —\n$t"
+        }.joinToString("\n\n")
+
+        ModalBottomSheet(onDismissRequest = { showTextCopySheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Slide Text (Read-Only)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(slideText))
+                            Toast.makeText(context, "Copied Slide ${activeSlideIndex + 1} text", Toast.LENGTH_SHORT).show()
                         },
-                        onFailure = { e -> Toast.makeText(context, "Export failed: ${e.message}", Toast.LENGTH_LONG).show() }
+                        enabled = slideText.isNotBlank()
+                    ) { Text("Copy Slide") }
+                    OutlinedButton(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(allText))
+                            Toast.makeText(context, "Copied presentation text", Toast.LENGTH_SHORT).show()
+                        },
+                        enabled = allText.isNotBlank()
+                    ) { Text("Copy All") }
+                }
+                SelectionContainer {
+                    Text(
+                        text = slideText.ifBlank { "No text on this slide." },
+                        style = MaterialTheme.typography.bodyMedium
                     )
                 }
+                Spacer(Modifier.height(16.dp))
             }
-        )
+        }
+    }
+
+    if (showNotesSheet && activeSlide != null) {
+        ModalBottomSheet(onDismissRequest = { showNotesSheet = false }) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Speaker Notes — Slide ${activeSlideIndex + 1}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                SelectionContainer {
+                    Text(activeSlide.notesText, style = MaterialTheme.typography.bodyMedium)
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
     }
 
     if (showInfoDialog) {
-        val df = DecimalFormat("#,##0.#")
-        val kb = activeFile.length() / 1024.0
-        val sizeStr = if (kb >= 1024.0) "${df.format(kb / 1024.0)} MB" else "${df.format(kb)} KB"
+        val bytes = activeFile.length()
+        val sizeStr = if (bytes >= 1024 * 1024) String.format(Locale.US, "%.2f MB", bytes / (1024f * 1024f)) else String.format(Locale.US, "%.1f KB", bytes / 1024f)
         val dateStr = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(activeFile.lastModified()))
         AlertDialog(
             onDismissRequest = { showInfoDialog = false },
-            title = { Text("Presentation Info") },
+            title = { Text("File Information") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Name: ${activeFile.name}")
-                    Text("Format: ${presentation?.format ?: activeFile.extension.uppercase()}")
-                    Text("Size: $sizeStr")
+                    Text("File Name: ${activeFile.name}")
+                    Text("File Type: ${presentation?.format ?: activeFile.extension.uppercase()} Presentation")
+                    Text("File Size: $sizeStr")
                     Text("Modified: $dateStr")
-                    Text("Total Slides: ${slides.size}")
+                    Text("Location: ${activeFile.parent.orEmpty()}")
                 }
             },
             confirmButton = { TextButton(onClick = { showInfoDialog = false }) { Text("Close") } }
         )
     }
-}
 
-@Composable
-fun PptSlideSurface(
-    slide: PptSlideModel,
-    aspectRatio: Float,
-    searchQuery: String,
-    isEditMode: Boolean,
-    selectedElementId: Long?,
-    onSelectElement: (Long) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        modifier = modifier.aspectRatio(aspectRatio),
-        shape = RoundedCornerShape(8.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
-    ) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (slide.gradientEndColorArgb != null) {
-                        Modifier.background(
-                            Brush.linearGradient(
-                                listOf(Color(slide.backgroundColorArgb), Color(slide.gradientEndColorArgb))
-                            )
-                        )
-                    } else {
-                        Modifier.background(Color(slide.backgroundColorArgb))
-                    }
-                )
-        ) {
-            val slideW = maxWidth
-            val slideH = maxHeight
-            val scaleRatio = (slideW.value / 360f).coerceIn(0.6f, 2.2f)
-
-            if (slide.backgroundImageBytes != null) {
-                val bgBmp = remember(slide.id) {
-                    BitmapFactory.decodeByteArray(slide.backgroundImageBytes, 0, slide.backgroundImageBytes.size)
+    if (showPropertiesDialog && presentation != null) {
+        val pres = presentation!!
+        val bytes = activeFile.length()
+        val sizeStr = if (bytes >= 1024 * 1024) String.format(Locale.US, "%.2f MB", bytes / (1024f * 1024f)) else String.format(Locale.US, "%.1f KB", bytes / 1024f)
+        val hiddenCount = pres.slides.count { it.isHidden }
+        AlertDialog(
+            onDismissRequest = { showPropertiesDialog = false },
+            title = { Text("Presentation Properties") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("File Name: ${activeFile.name}")
+                    Text("File Type: ${pres.format}")
+                    Text("File Size: $sizeStr")
+                    Text("Title: ${pres.title}")
+                    if (pres.author.isNotBlank()) Text("Author: ${pres.author}")
+                    if (pres.subject.isNotBlank()) Text("Subject: ${pres.subject}")
+                    if (pres.createdAt.isNotBlank()) Text("Created: ${pres.createdAt}")
+                    if (pres.modifiedAt.isNotBlank()) Text("Modified: ${pres.modifiedAt}")
+                    Text("Total Slides: ${pres.slides.size} (Hidden: $hiddenCount)")
+                    Text("Slide Dimensions: ${pres.slideWidthPt.toInt()} × ${pres.slideHeightPt.toInt()} pt")
                 }
-                if (bgBmp != null) {
-                    Image(
-                        bitmap = bgBmp.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-
-            slide.elements.forEach { el ->
-                val xDp = slideW * el.normLeft
-                val yDp = slideH * el.normTop
-                val wDp = (slideW * (el.normRight - el.normLeft)).coerceAtLeast(16.dp)
-                val hDp = (slideH * (el.normBottom - el.normTop)).coerceAtLeast(16.dp)
-                val isSel = isEditMode && selectedElementId == el.id
-
-                Box(
-                    modifier = Modifier
-                        .offset(x = xDp, y = yDp)
-                        .size(width = wDp, height = hDp)
-                        .then(if (isSel) Modifier.border(1.5.dp, Color(0xFFEA580C), RoundedCornerShape(4.dp)) else Modifier)
-                        .then(if (isEditMode) Modifier.clickable { onSelectElement(el.id) } else Modifier)
-                ) {
-                    when (el) {
-                        is PptSlideElement.ShapeElement -> {
-                            val shape = when (el.shapeType) {
-                                PptShapeType.OVAL -> CircleShape
-                                PptShapeType.ROUNDED_RECT -> RoundedCornerShape(10.dp)
-                                else -> RoundedCornerShape(0.dp)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(shape)
-                                    .then(if (el.fillColorArgb != null) Modifier.background(Color(el.fillColorArgb)) else Modifier)
-                                    .then(if (el.borderColorArgb != null) Modifier.border(1.dp, Color(el.borderColorArgb), shape) else Modifier)
-                            )
-                        }
-
-                        is PptSlideElement.ImageElement -> {
-                            val bmp = remember(el.id) {
-                                BitmapFactory.decodeByteArray(el.imageBytes, 0, el.imageBytes.size)
-                            }
-                            if (bmp != null) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        }
-
-                        is PptSlideElement.TextBox -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .then(if (el.fillColorArgb != null) Modifier.background(Color(el.fillColorArgb)) else Modifier)
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                el.paragraphs.forEachIndexed { pIdx, para ->
-                                    val prefix = when {
-                                        para.isBullet -> "• "
-                                        para.isNumbered -> "${pIdx + 1}. "
-                                        else -> ""
-                                    }
-                                    val textAlign = when (para.alignment) {
-                                        PptAlignment.CENTER -> TextAlign.Center
-                                        PptAlignment.RIGHT -> TextAlign.End
-                                        PptAlignment.LEFT -> TextAlign.Start
-                                    }
-                                    val annotated = buildSlideAnnotatedString(prefix, para, scaleRatio, searchQuery)
-                                    Text(text = annotated, textAlign = textAlign, modifier = Modifier.fillMaxWidth())
-                                }
-                            }
-                        }
-
-                        is PptSlideElement.TableElement -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .border(1.dp, Color(0xFFCBD5E1))
-                            ) {
-                                el.rows.forEachIndexed { rIdx, row ->
-                                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                        row.forEach { cellText ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .fillMaxHeight()
-                                                    .background(if (rIdx == 0) Color(0xFFF1F5F9) else Color.White.copy(alpha = 0.85f))
-                                                    .border(0.5.dp, Color(0xFFCBD5E1))
-                                                    .padding(3.dp),
-                                                contentAlignment = Alignment.CenterStart
-                                            ) {
-                                                Text(
-                                                    text = cellText,
-                                                    fontSize = (9f * scaleRatio).sp,
-                                                    fontWeight = if (rIdx == 0) FontWeight.Bold else FontWeight.Normal,
-                                                    color = Color(0xFF111827),
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun buildSlideAnnotatedString(
-    prefix: String,
-    para: PptParagraph,
-    scaleRatio: Float,
-    searchQuery: String
-): AnnotatedString = buildAnnotatedString {
-    if (prefix.isNotEmpty()) {
-        val baseSz = para.runs.firstOrNull()?.fontSizeSp ?: 16f
-        pushStyle(SpanStyle(fontSize = (baseSz * 0.65f * scaleRatio).coerceIn(8f, 36f).sp, fontWeight = FontWeight.Bold))
-        append(prefix)
-        pop()
-    }
-    para.runs.forEach { run ->
-        pushStyle(
-            SpanStyle(
-                fontWeight = if (run.isBold) FontWeight.Bold else FontWeight.Normal,
-                fontStyle = if (run.isItalic) FontStyle.Italic else FontStyle.Normal,
-                fontSize = (run.fontSizeSp * 0.65f * scaleRatio).coerceIn(8f, 36f).sp,
-                color = Color(run.colorArgb)
-            )
+            },
+            confirmButton = { TextButton(onClick = { showPropertiesDialog = false }) { Text("Close") } }
         )
-        append(run.text)
-        pop()
     }
-    if (searchQuery.isNotBlank()) {
-        val full = toAnnotatedString().text
-        var start = 0
-        while (true) {
-            val idx = full.indexOf(searchQuery, startIndex = start, ignoreCase = true)
-            if (idx < 0) break
-            addStyle(SpanStyle(background = Color(0xFFFFEB3B), color = Color.Black), idx, idx + searchQuery.length)
-            start = idx + searchQuery.length
+}
+
+private fun openPptWithOtherApp(context: Context, file: File) {
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+        val mime = if (file.extension.equals("ppt", true)) PptPresentationRepository.PPT_MIME else PptPresentationRepository.PPTX_MIME
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Open With"))
+    }.onFailure {
+        Toast.makeText(context, "No compatible app found", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun sharePptFile(context: Context, file: File) {
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "*/*"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Share Presentation"))
+    }.onFailure {
+        Toast.makeText(context, "Unable to share file", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun printPptPdfFile(context: Context, pdfFile: File) {
+    val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+    val jobName = pdfFile.nameWithoutExtension
+    val adapter = object : android.print.PrintDocumentAdapter() {
+        override fun onLayout(
+            oldAttributes: PrintAttributes?,
+            newAttributes: PrintAttributes?,
+            cancellationSignal: android.os.CancellationSignal?,
+            callback: LayoutResultCallback?,
+            extras: android.os.Bundle?
+        ) {
+            if (cancellationSignal?.isCanceled == true) {
+                callback?.onLayoutCancelled()
+                return
+            }
+            val info = android.print.PrintDocumentInfo.Builder("$jobName.pdf")
+                .setContentType(android.print.PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                .build()
+            callback?.onLayoutFinished(info, true)
+        }
+
+        override fun onWrite(
+            pages: Array<out android.print.PageRange>?,
+            destination: android.os.ParcelFileDescriptor?,
+            cancellationSignal: android.os.CancellationSignal?,
+            callback: WriteResultCallback?
+        ) {
+            try {
+                java.io.FileInputStream(pdfFile).use { input ->
+                    java.io.FileOutputStream(destination?.fileDescriptor).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                callback?.onWriteFinished(arrayOf(android.print.PageRange.ALL_PAGES))
+            } catch (e: Exception) {
+                callback?.onWriteFailed(e.message)
+            }
         }
     }
+    printManager.print(jobName, adapter, null)
 }
 
 @Composable
@@ -1268,17 +1024,4 @@ fun PptPdfSettingsDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
-}
-
-private fun sharePptFile(context: Context, file: File) {
-    runCatching {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
-        val mime = if (file.extension.equals("ppt", true)) PptPresentationRepository.PPT_MIME else PptPresentationRepository.PPTX_MIME
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = mime
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(Intent.createChooser(intent, "Share Presentation"))
-    }
 }
