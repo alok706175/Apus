@@ -50,7 +50,9 @@ object WordLayoutEngine {
             override val widthPt: Float,
             override val heightPt: Float,
             val staticLayout: StaticLayout,
-            val backgroundColorArgb: Long? = null
+            val backgroundColorArgb: Long? = null,
+            val sourceCharStart: Int = 0,
+            val sourceCharEnd: Int = staticLayout.text.length
         ) : LaidOutElement()
 
         data class Image(
@@ -491,14 +493,6 @@ object WordLayoutEngine {
         val firstMetrics = computeSectionMetrics(sections.first().second, doc)
         var activeMetrics = firstMetrics
 
-        data class FloatingBox(
-            val left: Float,
-            val top: Float,
-            val right: Float,
-            val bottom: Float,
-            val wrapMode: String
-        )
-
         val pages = mutableListOf<WordLaidOutPage>()
         val outlineEntries = mutableListOf<OutlineEntry>()
         val seenOutlineBlockIds = mutableSetOf<Long>()
@@ -684,6 +678,12 @@ object WordLayoutEngine {
                     wrapMode: String,
                     relativeFromH: String,
                     relativeFromV: String,
+                    hasExplicitFloatingAlign: Boolean = false,
+                    wrapDistLeftPt: Float? = null,
+                    wrapDistRightPt: Float? = null,
+                    wrapDistTopPt: Float? = null,
+                    wrapDistBottomPt: Float? = null,
+                    wrapPolygon: List<WordWrapPolygonPoint> = emptyList(),
                     factory: (Float, Float, Float, Float) -> LaidOutElement
                 ) {
                     levelCounters.fill(1)
@@ -697,7 +697,17 @@ object WordLayoutEngine {
 
                     if (positionType == WordImagePositionType.FLOATING) {
                         val anchorBaseX = if (relativeFromH.equals("page", ignoreCase = true)) 0f else marginL
-                        val elX = (anchorBaseX + anchorOffsetXPt).coerceIn(8f, (pageW - targetW - 8f).coerceAtLeast(8f))
+                        val availW = if (relativeFromH.equals("page", ignoreCase = true)) pageW else contentW
+                        val rawElX = if (anchorOffsetXPt == 0f && (alignment == WordAlignment.RIGHT || (hasExplicitFloatingAlign && alignment == WordAlignment.CENTER))) {
+                            when (alignment) {
+                                WordAlignment.CENTER -> anchorBaseX + (availW - targetW) / 2f
+                                WordAlignment.RIGHT -> anchorBaseX + availW - targetW
+                                else -> anchorBaseX
+                            }
+                        } else {
+                            anchorBaseX + anchorOffsetXPt
+                        }
+                        val elX = rawElX.coerceIn(8f, (pageW - targetW - 8f).coerceAtLeast(8f))
                         val anchorBaseY = when {
                             relativeFromV.equals("page", ignoreCase = true) -> 0f
                             relativeFromV.equals("paragraph", ignoreCase = true) ||
@@ -706,26 +716,49 @@ object WordLayoutEngine {
                         }
                         val elY = (anchorBaseY + anchorOffsetYPt).coerceIn(8f, (pageH - targetH - 8f).coerceAtLeast(8f))
                         currentElements.add(factory(elX, elY, targetW, targetH))
+                        val isTightOrThrough = wrapMode.equals("wrapTight", ignoreCase = true) ||
+                            wrapMode.equals("wrapThrough", ignoreCase = true)
+                        val defaultGap = if (isTightOrThrough) 4f else 8f
+                        val distL = (wrapDistLeftPt ?: defaultGap).coerceAtLeast(0f)
+                        val distR = (wrapDistRightPt ?: defaultGap).coerceAtLeast(0f)
+                        val distT = (wrapDistTopPt ?: if (wrapMode.equals("wrapTopAndBottom", ignoreCase = true)) 4f else defaultGap).coerceAtLeast(0f)
+                        val distB = (wrapDistBottomPt ?: if (wrapMode.equals("wrapTopAndBottom", ignoreCase = true)) 6f else defaultGap).coerceAtLeast(0f)
+                        val docPolygon = if (isTightOrThrough && wrapPolygon.size >= 3) {
+                            wrapPolygon.map { (elX + it.xFrac * targetW) to (elY + it.yFrac * targetH) }
+                        } else {
+                            emptyList()
+                        }
                         when {
                             wrapMode.equals("wrapNone", ignoreCase = true) -> Unit
                             wrapMode.equals("wrapTopAndBottom", ignoreCase = true) -> {
-                                cursorY = max(cursorY, elY + targetH + 6f)
+                                cursorY = max(cursorY, elY + targetH + distB)
                                 activeFloatingBoxes.add(
-                                    FloatingBox(elX, elY, elX + targetW, elY + targetH + 6f, wrapMode)
+                                    FloatingBox(
+                                        left = elX - distL,
+                                        top = elY - distT,
+                                        right = elX + targetW + distR,
+                                        bottom = elY + targetH + distB,
+                                        wrapMode = wrapMode,
+                                        distLeft = distL,
+                                        distRight = distR,
+                                        distTop = distT,
+                                        distBottom = distB
+                                    )
                                 )
                             }
                             else -> {
-                                val wrapGap = if (
-                                    wrapMode.equals("wrapTight", ignoreCase = true) ||
-                                    wrapMode.equals("wrapThrough", ignoreCase = true)
-                                ) 4f else 8f
                                 activeFloatingBoxes.add(
                                     FloatingBox(
-                                        left = elX - wrapGap,
-                                        top = elY - wrapGap,
-                                        right = elX + targetW + wrapGap,
-                                        bottom = elY + targetH + wrapGap,
-                                        wrapMode = wrapMode
+                                        left = elX - distL,
+                                        top = elY - distT,
+                                        right = elX + targetW + distR,
+                                        bottom = elY + targetH + distB,
+                                        wrapMode = wrapMode,
+                                        distLeft = distL,
+                                        distRight = distR,
+                                        distTop = distT,
+                                        distBottom = distB,
+                                        polygonPoints = docPolygon
                                     )
                                 )
                             }
@@ -778,7 +811,7 @@ object WordLayoutEngine {
                         val spaceAfter = block.spaceAfterPt
 
                         var paraStartY = cursorY + spaceBefore
-                        val fullSpannable = buildSpannable(block, prefix, doc.embeddedFontRegistry)
+                        val fullSpannable = buildSpannable(block, prefix, doc.embeddedFontRegistry, paraW)
                         val basePaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
                             textSize = (block.runs.firstOrNull()?.fontSizeSp ?: 12f)
                             color = android.graphics.Color.rgb(17, 24, 39)
@@ -790,37 +823,189 @@ object WordLayoutEngine {
                             val activeColOriginX = marginL + curColumn * (colWidth + colGap)
                             val activeParaX = activeColOriginX + effIndentL
                             val remaining = if (fullSpannable.isEmpty()) "" else fullSpannable.subSequence(charOffset, fullSpannable.length)
-                            val overlappingBox = activeFloatingBoxes.firstOrNull { box ->
+                            val overlappingBoxes = activeFloatingBoxes.filter { box ->
                                 paraStartY < box.bottom && (paraStartY + 14f) > box.top
                             }
-                            if (overlappingBox != null) {
-                                if (overlappingBox.wrapMode.equals("wrapTopAndBottom", ignoreCase = true)) {
-                                    paraStartY = max(paraStartY, overlappingBox.bottom)
+                            if (overlappingBoxes.isNotEmpty()) {
+                                val topBottomMax = overlappingBoxes
+                                    .filter { it.wrapMode.equals("wrapTopAndBottom", ignoreCase = true) }
+                                    .maxOfOrNull { it.bottom }
+                                if (topBottomMax != null) {
+                                    paraStartY = max(paraStartY, topBottomMax)
+                                    if (paraStartY >= bodyBottomY) {
+                                        advanceColumnOrPage()
+                                        paraStartY = bodyTopY
+                                    }
                                     continue
                                 }
-                                val leftSpace = overlappingBox.left - activeParaX
-                                val rightSpace = (activeParaX + paraW) - overlappingBox.right
-                                val (bandX, bandW) = when {
-                                    leftSpace >= rightSpace && leftSpace >= 48f -> activeParaX to leftSpace
-                                    rightSpace >= 48f -> overlappingBox.right to rightSpace
-                                    else -> {
-                                        paraStartY = max(paraStartY, overlappingBox.bottom)
+                                val hasContourPolygon = overlappingBoxes.any { it.polygonPoints.size >= 3 }
+                                val estLineH = (block.runs.firstOrNull()?.fontSizeSp ?: 12f).coerceIn(8f, 36f) * 1.25f
+                                if (hasContourPolygon) {
+                                    val freeBands = computeFreeHorizontalBandsAtY(
+                                        rangeStart = activeParaX,
+                                        rangeEnd = activeParaX + paraW,
+                                        boxes = overlappingBoxes,
+                                        yTop = paraStartY,
+                                        yBottom = paraStartY + estLineH,
+                                        minBandWidth = 24f
+                                    )
+                                    if (freeBands.isEmpty()) {
+                                        paraStartY += estLineH
+                                        if (paraStartY >= bodyBottomY) {
+                                            advanceColumnOrPage()
+                                            paraStartY = bodyTopY
+                                        }
                                         continue
                                     }
+                                    if (paraStartY + 14f > bodyBottomY && (currentElements.isNotEmpty() || curColumn > 0)) {
+                                        advanceColumnOrPage()
+                                        paraStartY = bodyTopY
+                                        continue
+                                    }
+                                    var lineMaxH = 0f
+                                    for ((bandX, bandW) in freeBands) {
+                                        if (charOffset >= fullSpannable.length && !(fullSpannable.isEmpty() && isFirstChunk)) break
+                                        val bandRemaining = if (fullSpannable.isEmpty()) "" else fullSpannable.subSequence(charOffset, fullSpannable.length)
+                                        val bandText: CharSequence = if (bandRemaining.contains('\t')) {
+                                            SpannableStringBuilder(bandRemaining).also { bandSb ->
+                                                applyTabStops(
+                                                    sb = bandSb,
+                                                    block = block,
+                                                    maxWidthPt = bandW,
+                                                    fontRegistry = doc.embeddedFontRegistry,
+                                                    lineOriginOffsetPt = (bandX - activeColOriginX).coerceAtLeast(0f)
+                                                )
+                                            }
+                                        } else {
+                                            bandRemaining
+                                        }
+                                        val bandLayout = buildStaticLayout(
+                                            bandText,
+                                            basePaint,
+                                            bandW.roundToInt().coerceAtLeast(24),
+                                            block.alignment,
+                                            block.lineSpacingMultiplier,
+                                            block.lineSpacingRule,
+                                            block.lineSpacingPt
+                                        )
+                                        if (fullSpannable.isEmpty() && isFirstChunk) {
+                                            val chunkH = bandLayout.height.toFloat().coerceAtLeast(12f)
+                                            currentElements.add(
+                                                LaidOutElement.Paragraph(
+                                                    block = block,
+                                                    prefix = prefix,
+                                                    xPt = bandX,
+                                                    yPt = paraStartY,
+                                                    widthPt = bandW,
+                                                    heightPt = chunkH,
+                                                    staticLayout = bandLayout,
+                                                    backgroundColorArgb = block.backgroundColorArgb,
+                                                    sourceCharStart = 0,
+                                                    sourceCharEnd = 0
+                                                )
+                                            )
+                                            isFirstChunk = false
+                                            lineMaxH = max(lineMaxH, chunkH)
+                                            break
+                                        }
+                                        val consumedEnd = if (bandLayout.lineCount > 0) bandLayout.getLineEnd(0) else 0
+                                        if (consumedEnd <= 0) continue
+                                        if (bandW < 48f && consumedEnd < bandText.length &&
+                                            !bandText[consumedEnd - 1].isWhitespace() &&
+                                            !bandText[consumedEnd].isWhitespace()
+                                        ) {
+                                            // Narrow band could not fit even a single whole word without mid-word break.
+                                            continue
+                                        }
+                                        val chunkSlice = bandText.subSequence(0, consumedEnd)
+                                        val chunkLayout = if (consumedEnd == bandText.length) {
+                                            bandLayout
+                                        } else {
+                                            buildStaticLayout(
+                                                chunkSlice,
+                                                basePaint,
+                                                bandW.roundToInt().coerceAtLeast(24),
+                                                block.alignment,
+                                                block.lineSpacingMultiplier,
+                                                block.lineSpacingRule,
+                                                block.lineSpacingPt
+                                            )
+                                        }
+                                        val chunkH = chunkLayout.height.toFloat().coerceAtLeast(12f)
+                                        currentElements.add(
+                                            LaidOutElement.Paragraph(
+                                                block = block,
+                                                prefix = if (isFirstChunk) prefix else "",
+                                                xPt = bandX,
+                                                yPt = paraStartY,
+                                                widthPt = bandW,
+                                                heightPt = chunkH,
+                                                staticLayout = chunkLayout,
+                                                backgroundColorArgb = block.backgroundColorArgb,
+                                                sourceCharStart = charOffset,
+                                                sourceCharEnd = charOffset + consumedEnd
+                                            )
+                                        )
+                                        charOffset += consumedEnd
+                                        isFirstChunk = false
+                                        lineMaxH = max(lineMaxH, chunkH)
+                                    }
+                                    val stepH = if (lineMaxH > 0f) lineMaxH else estLineH
+                                    if (charOffset < fullSpannable.length) {
+                                        paraStartY += stepH
+                                        if (paraStartY >= bodyBottomY) {
+                                            advanceColumnOrPage()
+                                            paraStartY = bodyTopY
+                                        }
+                                    } else {
+                                        cursorY = paraStartY + stepH + spaceAfter
+                                        break
+                                    }
+                                    continue
                                 }
+                                val freeBand = computeLargestFreeHorizontalBand(
+                                    rangeStart = activeParaX,
+                                    rangeEnd = activeParaX + paraW,
+                                    boxes = overlappingBoxes,
+                                    minBandWidth = 48f
+                                )
+                                if (freeBand == null) {
+                                    paraStartY = max(paraStartY, overlappingBoxes.minOf { it.bottom })
+                                    if (paraStartY >= bodyBottomY) {
+                                        advanceColumnOrPage()
+                                        paraStartY = bodyTopY
+                                    }
+                                    continue
+                                }
+                                val (bandX, bandW) = freeBand
                                 if (paraStartY + 14f > bodyBottomY && (currentElements.isNotEmpty() || curColumn > 0)) {
                                     advanceColumnOrPage()
                                     paraStartY = bodyTopY
                                     continue
                                 }
+                                val bandText: CharSequence = if (remaining.contains('\t')) {
+                                    SpannableStringBuilder(remaining).also { bandSb ->
+                                        applyTabStops(
+                                            sb = bandSb,
+                                            block = block,
+                                            maxWidthPt = bandW,
+                                            fontRegistry = doc.embeddedFontRegistry,
+                                            lineOriginOffsetPt = (bandX - activeColOriginX).coerceAtLeast(0f)
+                                        )
+                                    }
+                                } else {
+                                    remaining
+                                }
                                 val bandLayout = buildStaticLayout(
-                                    remaining,
+                                    bandText,
                                     basePaint,
                                     bandW.roundToInt().coerceAtLeast(24),
                                     block.alignment,
-                                    block.lineSpacingMultiplier
+                                    block.lineSpacingMultiplier,
+                                    block.lineSpacingRule,
+                                    block.lineSpacingPt
                                 )
-                                val maxBandBottom = minOf(overlappingBox.bottom, bodyBottomY)
+                                val maxBandBottom = minOf(overlappingBoxes.minOf { it.bottom }, bodyBottomY)
                                 val availBandH = (maxBandBottom - paraStartY).coerceAtLeast(12f)
                                 var fitLines = 0
                                 while (fitLines < bandLayout.lineCount) {
@@ -829,12 +1014,12 @@ object WordLayoutEngine {
                                 }
                                 if (fitLines == 0 && bandLayout.lineCount > 0) fitLines = 1
                                 val consumedEnd = if (fitLines >= bandLayout.lineCount) {
-                                    remaining.length
+                                    bandText.length
                                 } else {
                                     bandLayout.getLineEnd(fitLines - 1)
                                 }
-                                val chunkSlice = remaining.subSequence(0, consumedEnd)
-                                val chunkLayout = if (consumedEnd == remaining.length) {
+                                val chunkSlice = bandText.subSequence(0, consumedEnd)
+                                val chunkLayout = if (consumedEnd == bandText.length) {
                                     bandLayout
                                 } else {
                                     buildStaticLayout(
@@ -842,7 +1027,9 @@ object WordLayoutEngine {
                                         basePaint,
                                         bandW.roundToInt().coerceAtLeast(24),
                                         block.alignment,
-                                        block.lineSpacingMultiplier
+                                        block.lineSpacingMultiplier,
+                                        block.lineSpacingRule,
+                                        block.lineSpacingPt
                                     )
                                 }
                                 val chunkH = chunkLayout.height.toFloat().coerceAtLeast(12f)
@@ -855,13 +1042,15 @@ object WordLayoutEngine {
                                         widthPt = bandW,
                                         heightPt = chunkH,
                                         staticLayout = chunkLayout,
-                                        backgroundColorArgb = block.backgroundColorArgb
+                                        backgroundColorArgb = block.backgroundColorArgb,
+                                        sourceCharStart = charOffset,
+                                        sourceCharEnd = charOffset + consumedEnd
                                     )
                                 )
                                 charOffset += consumedEnd
                                 isFirstChunk = false
                                 if (charOffset < fullSpannable.length) {
-                                    paraStartY = max(paraStartY + chunkH, overlappingBox.bottom)
+                                    paraStartY = max(paraStartY + chunkH, overlappingBoxes.minOf { it.bottom })
                                     if (paraStartY >= bodyBottomY) {
                                         advanceColumnOrPage()
                                         paraStartY = bodyTopY
@@ -876,10 +1065,62 @@ object WordLayoutEngine {
                                     basePaint,
                                     paraW.roundToInt().coerceAtLeast(24),
                                     block.alignment,
-                                    block.lineSpacingMultiplier
+                                    block.lineSpacingMultiplier,
+                                    block.lineSpacingRule,
+                                    block.lineSpacingPt
                                 )
                                 val measuredH = measuredLayout.height.toFloat().coerceAtLeast(12f)
-                                if (paraStartY + measuredH > bodyBottomY && (currentElements.isNotEmpty() || curColumn > 0) && measuredH <= bodyHeight) {
+                                val upcomingBox = activeFloatingBoxes
+                                    .filter { it.top >= paraStartY + 14f && it.top < paraStartY + measuredH }
+                                    .minByOrNull { it.top }
+                                if (upcomingBox != null && measuredLayout.lineCount > 1) {
+                                    val availBeforeBox = (upcomingBox.top - paraStartY).coerceAtLeast(12f)
+                                    var fitLines = 0
+                                    while (fitLines < measuredLayout.lineCount) {
+                                        if (measuredLayout.getLineBottom(fitLines) > availBeforeBox && fitLines > 0) break
+                                        fitLines++
+                                    }
+                                    if (fitLines in 1 until measuredLayout.lineCount) {
+                                        val consumedEnd = measuredLayout.getLineEnd(fitLines - 1)
+                                        val slice = remaining.subSequence(0, consumedEnd)
+                                        val subLayout = buildStaticLayout(
+                                            slice,
+                                            basePaint,
+                                            paraW.roundToInt().coerceAtLeast(24),
+                                            block.alignment,
+                                            block.lineSpacingMultiplier,
+                                            block.lineSpacingRule,
+                                            block.lineSpacingPt
+                                        )
+                                        val subH = subLayout.height.toFloat().coerceAtLeast(12f)
+                                        currentElements.add(
+                                            LaidOutElement.Paragraph(
+                                                block = block,
+                                                prefix = if (isFirstChunk) prefix else "",
+                                                xPt = activeParaX,
+                                                yPt = paraStartY,
+                                                widthPt = paraW,
+                                                heightPt = subH,
+                                                staticLayout = subLayout,
+                                                backgroundColorArgb = block.backgroundColorArgb,
+                                                sourceCharStart = charOffset,
+                                                sourceCharEnd = charOffset + consumedEnd
+                                            )
+                                        )
+                                        charOffset += consumedEnd
+                                        isFirstChunk = false
+                                        paraStartY = max(paraStartY + subH, upcomingBox.top)
+                                        continue
+                                    }
+                                }
+                                val shouldKeepWithNext = block.keepNext &&
+                                    (currentElements.isNotEmpty() || curColumn > 0) &&
+                                    paraStartY + measuredH + 28f > bodyBottomY &&
+                                    measuredH + 28f <= bodyHeight
+                                if ((paraStartY + measuredH > bodyBottomY || shouldKeepWithNext) &&
+                                    (currentElements.isNotEmpty() || curColumn > 0) &&
+                                    measuredH <= bodyHeight
+                                ) {
                                     advanceColumnOrPage()
                                     paraStartY = bodyTopY
                                 }
@@ -904,7 +1145,9 @@ object WordLayoutEngine {
                                             basePaint,
                                             paraW.roundToInt().coerceAtLeast(24),
                                             block.alignment,
-                                            block.lineSpacingMultiplier
+                                            block.lineSpacingMultiplier,
+                                            block.lineSpacingRule,
+                                            block.lineSpacingPt
                                         )
                                         val subH = subLayout.height.toFloat().coerceAtLeast(12f)
                                         if (lineStart > 0) advanceColumnOrPage()
@@ -918,7 +1161,9 @@ object WordLayoutEngine {
                                                 widthPt = paraW,
                                                 heightPt = subH,
                                                 staticLayout = subLayout,
-                                                backgroundColorArgb = block.backgroundColorArgb
+                                                backgroundColorArgb = block.backgroundColorArgb,
+                                                sourceCharStart = charOffset + cs,
+                                                sourceCharEnd = charOffset + ce
                                             )
                                         )
                                         cursorY = curSplitY + subH + (if (lineEnd >= measuredLayout.lineCount) spaceAfter else 0f)
@@ -935,7 +1180,9 @@ object WordLayoutEngine {
                                             widthPt = paraW,
                                             heightPt = measuredH,
                                             staticLayout = measuredLayout,
-                                            backgroundColorArgb = block.backgroundColorArgb
+                                            backgroundColorArgb = block.backgroundColorArgb,
+                                            sourceCharStart = charOffset,
+                                            sourceCharEnd = fullSpannable.length
                                         )
                                     )
                                     cursorY = paraStartY + measuredH + spaceAfter
@@ -961,7 +1208,13 @@ object WordLayoutEngine {
                             anchorOffsetYPt = block.anchorOffsetYPt,
                             wrapMode = block.wrapMode,
                             relativeFromH = block.relativeFromH,
-                            relativeFromV = block.relativeFromV
+                            relativeFromV = block.relativeFromV,
+                            hasExplicitFloatingAlign = block.hasExplicitFloatingAlign,
+                            wrapDistLeftPt = block.wrapDistLeftPt,
+                            wrapDistRightPt = block.wrapDistRightPt,
+                            wrapDistTopPt = block.wrapDistTopPt,
+                            wrapDistBottomPt = block.wrapDistBottomPt,
+                            wrapPolygon = block.wrapPolygon
                         ) { x, y, w, h -> LaidOutElement.Image(block, x, y, w, h) }
                     }
 
@@ -1237,7 +1490,7 @@ object WordLayoutEngine {
         fontRegistry: WordEmbeddedFontRegistry? = null
     ): LaidOutElement.Paragraph {
         val widthPx = maxWidthPt.roundToInt().coerceAtLeast(24)
-        val spannable = buildSpannable(block, prefix, fontRegistry)
+        val spannable = buildSpannable(block, prefix, fontRegistry, maxWidthPt)
         val basePaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
             textSize = (block.runs.firstOrNull()?.fontSizeSp ?: 12f)
             color = Color.rgb(17, 24, 39)
@@ -1275,7 +1528,7 @@ object WordLayoutEngine {
         fontRegistry: WordEmbeddedFontRegistry? = null
     ): List<LaidOutElement.Paragraph> {
         val widthPx = widthPt.roundToInt().coerceAtLeast(24)
-        val fullSpannable = buildSpannable(block, prefix, fontRegistry)
+        val fullSpannable = buildSpannable(block, prefix, fontRegistry, widthPt)
         val basePaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
             textSize = (block.runs.firstOrNull()?.fontSizeSp ?: 12f)
             color = Color.rgb(17, 24, 39)
@@ -1363,7 +1616,8 @@ object WordLayoutEngine {
     private fun buildSpannable(
         block: WordBlock.Paragraph,
         prefix: String,
-        fontRegistry: WordEmbeddedFontRegistry? = null
+        fontRegistry: WordEmbeddedFontRegistry? = null,
+        maxWidthPt: Float = 487f
     ): SpannableStringBuilder {
         val sb = SpannableStringBuilder()
         if (prefix.isNotEmpty()) {
@@ -1451,7 +1705,7 @@ object WordLayoutEngine {
             )
         }
         if (sb.contains('\t')) {
-            applyTabStops(sb, block, fontRegistry)
+            applyTabStops(sb, block, maxWidthPt, fontRegistry)
         }
         return sb
     }
@@ -1459,64 +1713,247 @@ object WordLayoutEngine {
     private fun applyTabStops(
         sb: SpannableStringBuilder,
         block: WordBlock.Paragraph,
-        fontRegistry: WordEmbeddedFontRegistry?
+        maxWidthPt: Float,
+        fontRegistry: WordEmbeddedFontRegistry?,
+        lineOriginOffsetPt: Float = 0f
     ) {
         val fullText = sb.toString()
-        val measurePaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG)
-        var curXPt = block.indentLeftPt + block.firstLineIndentPt
-        var idx = 0
-        while (idx < fullText.length) {
-            val ch = fullText[idx]
-            if (ch == '\n') {
-                curXPt = block.indentLeftPt
-                idx++
-                continue
-            }
-            if (ch == '\t') {
-                // Measure the segment after this tab up to the next tab or newline
-                var segEnd = idx + 1
-                while (segEnd < fullText.length && fullText[segEnd] != '\t' && fullText[segEnd] != '\n') {
-                    segEnd++
-                }
-                val tabStop = block.tabStops.firstOrNull { it.positionPt > curXPt + 1f }
-                val targetPosPt = tabStop?.positionPt ?: (((curXPt / 36f).toInt() + 1) * 36f)
-                val segWidthPt = measureSpannableWidth(sb, idx + 1, segEnd, measurePaint, fontRegistry)
-                val alignWidthPt = when (tabStop?.alignment) {
-                    WordTabAlignment.CENTER -> segWidthPt / 2f
-                    WordTabAlignment.RIGHT -> segWidthPt
-                    WordTabAlignment.DECIMAL -> {
-                        val dotIdx = fullText.indexOf('.', startIndex = idx + 1).let {
-                            if (it in (idx + 1) until segEnd) it else segEnd
-                        }
-                        measureSpannableWidth(sb, idx + 1, dotIdx, measurePaint, fontRegistry)
-                    }
-                    else -> 0f
-                }
-                val destStartPt = (targetPosPt - alignWidthPt).coerceAtLeast(curXPt + 4f)
-                val advancePt = (destStartPt - curXPt).coerceAtLeast(4f)
-                val leaderColor = sb.getSpans(idx, idx + 1, ForegroundColorSpan::class.java)
-                    .lastOrNull()?.foregroundColor ?: Color.rgb(17, 24, 39)
-                sb.setSpan(
-                    WordTabReplacementSpan(
-                        widthPx = advancePt.roundToInt().coerceAtLeast(4),
-                        leader = tabStop?.leader ?: WordTabLeader.NONE,
-                        leaderColor = leaderColor
-                    ),
-                    idx,
-                    idx + 1,
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-                curXPt += advancePt
-                idx++
-            } else {
-                var nextBreak = idx + 1
-                while (nextBreak < fullText.length && fullText[nextBreak] != '\t' && fullText[nextBreak] != '\n') {
-                    nextBreak++
-                }
-                curXPt += measureSpannableWidth(sb, idx, nextBreak, measurePaint, fontRegistry)
-                idx = nextBreak
+        val tabIndices = buildList {
+            for (i in fullText.indices) {
+                if (fullText[i] == '\t') add(i)
             }
         }
+        if (tabIndices.isEmpty()) return
+
+        val widthPx = maxWidthPt.roundToInt().coerceAtLeast(24)
+        val basePaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+            textSize = (block.runs.firstOrNull()?.fontSizeSp ?: 12f)
+            color = Color.rgb(17, 24, 39)
+        }
+        val measurePaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG)
+
+        // Remove any previous tab spans (e.g. when re-solving for a narrower floating-image band)
+        sb.getSpans(0, sb.length, WordTabReplacementSpan::class.java).forEach { sb.removeSpan(it) }
+
+        val placeholderSpans = mutableMapOf<Int, WordTabReplacementSpan>()
+        for (tabIdx in tabIndices) {
+            val leaderColor = sb.getSpans(tabIdx, tabIdx + 1, ForegroundColorSpan::class.java)
+                .lastOrNull()?.foregroundColor ?: Color.rgb(17, 24, 39)
+            val ph = WordTabReplacementSpan(4, WordTabLeader.NONE, leaderColor)
+            placeholderSpans[tabIdx] = ph
+            sb.setSpan(ph, tabIdx, tabIdx + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+
+        for (tabIdx in tabIndices) {
+            val layout = buildStaticLayout(
+                sb,
+                basePaint,
+                widthPx,
+                block.alignment,
+                block.lineSpacingMultiplier,
+                block.lineSpacingRule,
+                block.lineSpacingPt
+            )
+            val lineLocalXPt = layout.getPrimaryHorizontal(tabIdx).coerceAtLeast(0f)
+            val curXPt = block.indentLeftPt + lineOriginOffsetPt + lineLocalXPt
+
+            var segEnd = tabIdx + 1
+            while (segEnd < fullText.length && fullText[segEnd] != '\t' && fullText[segEnd] != '\n') {
+                segEnd++
+            }
+
+            val tabStop = block.tabStops.firstOrNull { it.positionPt > curXPt + 1f }
+            val targetPosPt = tabStop?.positionPt ?: (((curXPt / 36f).toInt() + 1) * 36f)
+            val segWidthPt = measureSpannableWidth(sb, tabIdx + 1, segEnd, measurePaint, fontRegistry)
+            val alignWidthPt = when (tabStop?.alignment) {
+                WordTabAlignment.CENTER -> segWidthPt / 2f
+                WordTabAlignment.RIGHT -> segWidthPt
+                WordTabAlignment.DECIMAL -> {
+                    val dotIdx = fullText.indexOf('.', startIndex = tabIdx + 1).let {
+                        if (it in (tabIdx + 1) until segEnd) it else segEnd
+                    }
+                    measureSpannableWidth(sb, tabIdx + 1, dotIdx, measurePaint, fontRegistry)
+                }
+                else -> 0f
+            }
+
+            val remainingLinePt = (widthPx.toFloat() - lineLocalXPt).coerceAtLeast(4f)
+            val destStartPt = (targetPosPt - alignWidthPt).coerceAtLeast(curXPt + 4f)
+            val advancePt = (destStartPt - curXPt).coerceIn(4f, remainingLinePt)
+
+            placeholderSpans.remove(tabIdx)?.let { sb.removeSpan(it) }
+            val leaderColor = sb.getSpans(tabIdx, tabIdx + 1, ForegroundColorSpan::class.java)
+                .lastOrNull()?.foregroundColor ?: Color.rgb(17, 24, 39)
+            val resolvedSpan = WordTabReplacementSpan(
+                widthPx = advancePt.roundToInt().coerceAtLeast(4),
+                leader = tabStop?.leader ?: WordTabLeader.NONE,
+                leaderColor = leaderColor
+            )
+            placeholderSpans[tabIdx] = resolvedSpan
+            sb.setSpan(resolvedSpan, tabIdx, tabIdx + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
+    internal data class FloatingBox(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+        val wrapMode: String,
+        val distLeft: Float = 0f,
+        val distRight: Float = 0f,
+        val distTop: Float = 0f,
+        val distBottom: Float = 0f,
+        val polygonPoints: List<Pair<Float, Float>> = emptyList()
+    )
+
+    internal fun computePolygonHorizontalIntervalsAtY(
+        polygon: List<Pair<Float, Float>>,
+        yTop: Float,
+        yBottom: Float
+    ): List<Pair<Float, Float>> {
+        if (polygon.size < 3 || yBottom <= yTop) return emptyList()
+        val h = (yBottom - yTop).coerceAtLeast(0.1f)
+        val lo = yTop + 0.02f * h
+        val hi = yBottom - 0.02f * h
+        val sampleList = mutableListOf(lo, yTop + 0.25f * h, yTop + 0.50f * h, yTop + 0.75f * h, hi)
+        // Adaptive sampling around polygon vertices that fall within (yTop, yBottom)
+        // so narrow spikes or contour bends between fixed scanlines are detected.
+        val eps = (h * 0.01f).coerceIn(0.02f, 0.2f)
+        for ((_, vy) in polygon) {
+            if (vy > yTop && vy < yBottom) {
+                sampleList.add((vy - eps).coerceIn(lo, hi))
+                sampleList.add(vy.coerceIn(lo, hi))
+                sampleList.add((vy + eps).coerceIn(lo, hi))
+            }
+        }
+        val rawIntervals = mutableListOf<Pair<Float, Float>>()
+
+        for (sy in sampleList) {
+            val xs = mutableListOf<Float>()
+            for (i in polygon.indices) {
+                val (x1, y1) = polygon[i]
+                val (x2, y2) = polygon[(i + 1) % polygon.size]
+                if (kotlin.math.abs(y2 - y1) < 1e-4f) continue
+                if ((y1 <= sy && y2 > sy) || (y2 <= sy && y1 > sy)) {
+                    val t = (sy - y1) / (y2 - y1)
+                    xs.add(x1 + t * (x2 - x1))
+                }
+            }
+            if (xs.size < 2) continue
+            xs.sort()
+            var k = 0
+            while (k + 1 < xs.size) {
+                val a = xs[k]
+                val b = xs[k + 1]
+                if (b - a > 1e-3f) {
+                    rawIntervals.add(a to b)
+                }
+                k += 2
+            }
+        }
+        if (rawIntervals.isEmpty()) return emptyList()
+        rawIntervals.sortWith(compareBy<Pair<Float, Float>> { it.first }.thenBy { it.second })
+        val merged = mutableListOf<Pair<Float, Float>>()
+        for ((s, e) in rawIntervals) {
+            val last = merged.lastOrNull()
+            if (last == null || s > last.second + 0.25f) {
+                merged.add(s to e)
+            } else {
+                merged[merged.lastIndex] = last.first to max(last.second, e)
+            }
+        }
+        return merged
+    }
+
+    internal fun computePolygonHorizontalSpanAtY(
+        polygon: List<Pair<Float, Float>>,
+        yTop: Float,
+        yBottom: Float
+    ): Pair<Float, Float>? {
+        val intervals = computePolygonHorizontalIntervalsAtY(polygon, yTop, yBottom)
+        return if (intervals.isEmpty()) null else intervals.first().first to intervals.last().second
+    }
+
+    internal fun computeFreeHorizontalBandsAtY(
+        rangeStart: Float,
+        rangeEnd: Float,
+        boxes: List<FloatingBox>,
+        yTop: Float,
+        yBottom: Float,
+        minBandWidth: Float = 48f
+    ): List<Pair<Float, Float>> {
+        if (rangeEnd - rangeStart < minBandWidth) return emptyList()
+        var intervals = listOf(rangeStart to rangeEnd)
+        for (box in boxes) {
+            val exclusions: List<Pair<Float, Float>> = if (box.polygonPoints.size >= 3) {
+                val polyIntervals = computePolygonHorizontalIntervalsAtY(box.polygonPoints, yTop, yBottom)
+                if (polyIntervals.isEmpty()) continue
+                if (box.wrapMode.equals("wrapThrough", ignoreCase = true)) {
+                    polyIntervals.map { (s, e) -> (s - box.distLeft) to (e + box.distRight) }
+                } else {
+                    listOf((polyIntervals.first().first - box.distLeft) to (polyIntervals.last().second + box.distRight))
+                }
+            } else {
+                listOf(box.left to box.right)
+            }
+            for ((exLeft, exRight) in exclusions) {
+                val next = mutableListOf<Pair<Float, Float>>()
+                for ((s, e) in intervals) {
+                    if (exRight <= s || exLeft >= e) {
+                        next.add(s to e)
+                    } else {
+                        if (exLeft > s) next.add(s to exLeft)
+                        if (exRight < e) next.add(exRight to e)
+                    }
+                }
+                intervals = next
+                if (intervals.isEmpty()) return emptyList()
+            }
+        }
+        return intervals
+            .map { (s, e) -> s to (e - s) }
+            .filter { it.second >= minBandWidth }
+    }
+
+    internal fun computeLargestFreeHorizontalBandAtY(
+        rangeStart: Float,
+        rangeEnd: Float,
+        boxes: List<FloatingBox>,
+        yTop: Float,
+        yBottom: Float,
+        minBandWidth: Float = 48f
+    ): Pair<Float, Float>? {
+        return computeFreeHorizontalBandsAtY(rangeStart, rangeEnd, boxes, yTop, yBottom, minBandWidth)
+            .maxByOrNull { it.second }
+    }
+
+    internal fun computeLargestFreeHorizontalBand(
+        rangeStart: Float,
+        rangeEnd: Float,
+        boxes: List<FloatingBox>,
+        minBandWidth: Float = 48f
+    ): Pair<Float, Float>? {
+        if (rangeEnd - rangeStart < minBandWidth) return null
+        var intervals = listOf(rangeStart to rangeEnd)
+        for (box in boxes) {
+            val next = mutableListOf<Pair<Float, Float>>()
+            for ((s, e) in intervals) {
+                if (box.right <= s || box.left >= e) {
+                    next.add(s to e)
+                } else {
+                    if (box.left > s) next.add(s to box.left)
+                    if (box.right < e) next.add(box.right to e)
+                }
+            }
+            intervals = next
+            if (intervals.isEmpty()) return null
+        }
+        val best = intervals
+            .map { (s, e) -> s to (e - s) }
+            .filter { it.second >= minBandWidth }
+            .maxByOrNull { it.second }
+        return best
     }
 
     private fun measureSpannableWidth(
@@ -1795,7 +2232,7 @@ object WordLayoutEngine {
                     val isLast = (bIdx == effectiveBlocks.lastIndex)
                     when (blk) {
                         is WordBlock.Paragraph -> {
-                            val sp = buildSpannable(blk, "", fontRegistry)
+                            val sp = buildSpannable(blk, "", fontRegistry, textW.toFloat())
                             val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
                                 textSize = blk.runs.firstOrNull()?.fontSizeSp ?: 11f
                                 color = Color.rgb(17, 24, 39)
@@ -2114,7 +2551,7 @@ object WordLayoutEngine {
                     val blk = effectiveBlocks[pIdx]
                     when (blk) {
                         is WordBlock.Paragraph -> {
-                            val sp = buildSpannable(blk, "", fontRegistry)
+                            val sp = buildSpannable(blk, "", fontRegistry, textW.toFloat())
                             val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
                                 textSize = blk.runs.firstOrNull()?.fontSizeSp ?: 11f
                                 color = Color.rgb(17, 24, 39)

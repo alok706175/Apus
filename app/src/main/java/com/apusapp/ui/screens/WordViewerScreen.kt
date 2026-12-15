@@ -103,6 +103,7 @@ fun WordViewerScreen(
     var textSelection by remember(activeFile.path) { mutableStateOf<WordTextSelection?>(null) }
     var isSearchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var searchCaseSensitive by remember { mutableStateOf(false) }
     var currentSearchMatchIdx by remember { mutableIntStateOf(0) }
 
     var showMoreMenu by remember { mutableStateOf(false) }
@@ -170,7 +171,7 @@ fun WordViewerScreen(
     }
     val pages = layoutResult?.pages ?: emptyList()
 
-    val searchMatches = remember(pages, searchQuery) {
+    val searchMatches = remember(pages, searchQuery, searchCaseSensitive) {
         val q = searchQuery.trim()
         if (q.isBlank()) emptyList()
         else buildList {
@@ -179,7 +180,7 @@ fun WordViewerScreen(
                 var idx = 0
                 var matchOnPage = 0
                 while (true) {
-                    val found = txt.indexOf(q, startIndex = idx, ignoreCase = true)
+                    val found = txt.indexOf(q, startIndex = idx, ignoreCase = !searchCaseSensitive)
                     if (found < 0) break
                     add(pIdx to matchOnPage)
                     matchOnPage++
@@ -519,6 +520,21 @@ fun WordViewerScreen(
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(12.dp)
                             )
+                            TextButton(
+                                onClick = {
+                                    searchCaseSensitive = !searchCaseSensitive
+                                    currentSearchMatchIdx = 0
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.defaultMinSize(minWidth = 34.dp, minHeight = 32.dp)
+                            ) {
+                                Text(
+                                    text = "Aa",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (searchCaseSensitive) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (searchCaseSensitive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             if (searchMatchingPages.isNotEmpty()) {
                                 Text(
                                     text = "${currentSearchMatchIdx + 1}/${searchMatchingPages.size}",
@@ -871,7 +887,7 @@ fun WordViewerScreen(
                         } else null
 
                         // Pre-render adjacent pages in background for smooth scrolling
-                        LaunchedEffect(listState.firstVisibleItemIndex, renderScale, docCacheKey, searchQuery, res, readingTheme, isPinching, showThumbnailOverview) {
+                        LaunchedEffect(listState.firstVisibleItemIndex, renderScale, docCacheKey, searchQuery, searchCaseSensitive, res, readingTheme, isPinching, showThumbnailOverview) {
                             if (isPinching || showThumbnailOverview) return@LaunchedEffect
                             val cur = listState.firstVisibleItemIndex
                             listOf(cur + 1, cur - 1).forEach { adj ->
@@ -884,7 +900,8 @@ fun WordViewerScreen(
                                         renderScale = renderScale,
                                         searchQuery = searchQuery,
                                         activeMatchIndexOnPage = adjActive,
-                                        readingTheme = readingTheme
+                                        readingTheme = readingTheme,
+                                        searchCaseSensitive = searchCaseSensitive
                                     )
                                 }
                             }
@@ -910,10 +927,10 @@ fun WordViewerScreen(
                                 val pageRenderScale = (((basePageW.value * settledZoomForRender / pageW) * density).coerceIn(1.2f, 3.2f) * 5f).toInt() / 5f
                                 val pageActiveMatch = if (activeMatchPair?.first == pIdx) activeMatchPair.second else -1
                                 val cachedBmp = WordPageRenderer.getCached(
-                                    docCacheKey, pIdx, pageRenderScale, searchQuery, pageActiveMatch, readingTheme
+                                    docCacheKey, pIdx, pageRenderScale, searchQuery, pageActiveMatch, readingTheme, searchCaseSensitive
                                 )
                                 var displayedBmp by remember(docCacheKey, pIdx, readingTheme) { mutableStateOf(cachedBmp) }
-                                LaunchedEffect(docCacheKey, pIdx, pageRenderScale, searchQuery, pageActiveMatch, res, readingTheme) {
+                                LaunchedEffect(docCacheKey, pIdx, pageRenderScale, searchQuery, searchCaseSensitive, pageActiveMatch, res, readingTheme) {
                                     val rendered = WordPageRenderer.renderPage(
                                         docKey = docCacheKey,
                                         layoutResult = res,
@@ -921,7 +938,8 @@ fun WordViewerScreen(
                                         renderScale = pageRenderScale,
                                         searchQuery = searchQuery,
                                         activeMatchIndexOnPage = pageActiveMatch,
-                                        readingTheme = readingTheme
+                                        readingTheme = readingTheme,
+                                        searchCaseSensitive = searchCaseSensitive
                                     )
                                     if (rendered != null) {
                                         displayedBmp = rendered
@@ -1270,18 +1288,54 @@ fun WordViewerScreen(
         val paraCount = blocks.count { it is WordBlock.Paragraph }
         val tableCount = blocks.count { it is WordBlock.Table }
         val imgCount = blocks.count { it is WordBlock.Image }
+        val bytes = activeFile.length()
+        val sizeStr = if (bytes >= 1024 * 1024) String.format(Locale.US, "%.2f MB", bytes / (1024f * 1024f)) else String.format(Locale.US, "%.1f KB", bytes / 1024f)
+        val fileTypeStr = if (m?.isLegacyDoc == true) "Microsoft Word 97-2003 (.doc)" else "Word Document (.docx)"
+        val (wordCount, charCount) = remember(blocks) {
+            var words = 0
+            var chars = 0
+            fun countParagraph(p: WordBlock.Paragraph) {
+                val t = p.plainText()
+                chars += t.length
+                val trimmed = t.trim()
+                if (trimmed.isNotEmpty()) {
+                    words += trimmed.split(Regex("\\s+")).size
+                }
+            }
+            fun countTable(tbl: WordBlock.Table) {
+                tbl.rows.forEach { r ->
+                    r.cells.forEach { c ->
+                        c.paragraphs.forEach { countParagraph(it) }
+                        c.nestedTables.forEach { countTable(it) }
+                    }
+                }
+            }
+            blocks.forEach { b ->
+                when (b) {
+                    is WordBlock.Paragraph -> countParagraph(b)
+                    is WordBlock.Table -> countTable(b)
+                    is WordBlock.TextBox -> b.paragraphs.forEach { countParagraph(it) }
+                    else -> Unit
+                }
+            }
+            words to chars
+        }
         AlertDialog(
             onDismissRequest = { showDocPropertiesDialog = false },
             title = { Text("Document Properties") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("File Name: ${activeFile.name}")
+                    Text("File Type: $fileTypeStr")
+                    Text("File Size: $sizeStr")
                     Text("Title: ${m?.title ?: activeFile.nameWithoutExtension}")
                     if (!m?.author.isNullOrBlank()) Text("Author: ${m?.author}")
                     if (!m?.subject.isNullOrBlank()) Text("Subject: ${m?.subject}")
                     Text("Pages: ${pages.size}")
+                    Text("Words: $wordCount | Characters: $charCount")
+                    Text("Content: $paraCount paragraphs, $tableCount tables, $imgCount images")
                     Text("Page Size: ${pw} × ${ph} pt ($orient)")
                     Text("Margins (L/R/T/B): ${m?.marginLeftPt?.toInt() ?: 54}/${m?.marginRightPt?.toInt() ?: 54}/${m?.marginTopPt?.toInt() ?: 54}/${m?.marginBottomPt?.toInt() ?: 54} pt")
-                    Text("Content: $paraCount paragraphs, $tableCount tables, $imgCount images")
                 }
             },
             confirmButton = {

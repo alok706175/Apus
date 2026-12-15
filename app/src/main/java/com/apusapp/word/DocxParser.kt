@@ -1048,6 +1048,8 @@ object DocxParser {
         var indentRightPt = 0f
         var firstLineIndentPt = 0f
         var paraBgColor: Long? = null
+        var keepNext = false
+        var keepLines = false
         var hasPageBreak = false
         var inParagraphPr = false
         var sectionProps: WordSectionProperties? = null
@@ -1075,6 +1077,16 @@ object DocxParser {
                         "pageBreakBefore" -> {
                             if (parser.attr("val") != "0" && parser.attr("val") != "false") {
                                 hasPageBreak = true
+                            }
+                        }
+                        "keepNext" -> {
+                            if (inParagraphPr && parser.attr("val") != "0" && parser.attr("val") != "false") {
+                                keepNext = true
+                            }
+                        }
+                        "keepLines" -> {
+                            if (inParagraphPr && parser.attr("val") != "0" && parser.attr("val") != "false") {
+                                keepLines = true
                             }
                         }
                         "spacing" -> {
@@ -1388,7 +1400,9 @@ object DocxParser {
                 indentRightPt = indentRightPt,
                 firstLineIndentPt = firstLineIndentPt,
                 backgroundColorArgb = paraBgColor,
-                bookmarks = bookmarks
+                bookmarks = bookmarks,
+                keepNext = keepNext,
+                keepLines = keepLines
             ),
             images = images,
             hasPageBreak = hasPageBreak,
@@ -1622,6 +1636,13 @@ object DocxParser {
         var relFromV: String? = null
         var wrapMode: String? = null
         var drawingAlign = WordAlignment.CENTER
+        var hasExplicitAlign = false
+        var distLPt: Float? = null
+        var distRPt: Float? = null
+        var distTPt: Float? = null
+        var distBPt: Float? = null
+        val wrapPolygon = mutableListOf<WordWrapPolygonPoint>()
+        var inWrapPolygon = false
         var rId: String? = null
         var chartRId: String? = null
         var dgmDmRId: String? = null
@@ -1641,6 +1662,11 @@ object DocxParser {
         var padR = 7.2f
         var padT = 3.6f
         var padB = 3.6f
+        var rotationDeg = 0f
+        var cropL = 0f
+        var cropT = 0f
+        var cropR = 0f
+        var cropB = 0f
         val txbxParagraphs = mutableListOf<WordBlock.Paragraph>()
 
         var depth = 1
@@ -1652,7 +1678,13 @@ object DocxParser {
                     depth++
                     when (parser.localNameCompat()) {
                         "inline" -> posType = WordImagePositionType.INLINE
-                        "anchor" -> posType = WordImagePositionType.FLOATING
+                        "anchor" -> {
+                            posType = WordImagePositionType.FLOATING
+                            parser.attr("distL")?.toFloatOrNull()?.let { distLPt = (it / 12700f).coerceIn(0f, 144f) }
+                            parser.attr("distR")?.toFloatOrNull()?.let { distRPt = (it / 12700f).coerceIn(0f, 144f) }
+                            parser.attr("distT")?.toFloatOrNull()?.let { distTPt = (it / 12700f).coerceIn(0f, 144f) }
+                            parser.attr("distB")?.toFloatOrNull()?.let { distBPt = (it / 12700f).coerceIn(0f, 144f) }
+                        }
                         "extent" -> {
                             // 1 pt = 12700 EMU
                             parser.attr("cx")?.toFloatOrNull()?.let { extentWPt = (it / 12700f).coerceIn(12f, 800f) }
@@ -1671,6 +1703,7 @@ object DocxParser {
                             depth-- // nextText() consumes </wp:align>
                             if (inPosH) {
                                 drawingAlign = parseAlignment(rawAlign)
+                                hasExplicitAlign = true
                             }
                         }
                         "posOffset" -> {
@@ -1683,6 +1716,24 @@ object DocxParser {
                         }
                         "wrapNone", "wrapSquare", "wrapTight", "wrapThrough", "wrapTopAndBottom" -> {
                             wrapMode = parser.localNameCompat()
+                        }
+                        "wrapPolygon" -> {
+                            inWrapPolygon = true
+                            wrapPolygon.clear()
+                        }
+                        "start", "lineTo" -> {
+                            if (inWrapPolygon) {
+                                val xRaw = parser.attr("x")?.toFloatOrNull()
+                                val yRaw = parser.attr("y")?.toFloatOrNull()
+                                if (xRaw != null && yRaw != null) {
+                                    wrapPolygon.add(
+                                        WordWrapPolygonPoint(
+                                            xFrac = (xRaw / 21600f).coerceIn(0f, 1f),
+                                            yFrac = (yRaw / 21600f).coerceIn(0f, 1f)
+                                        )
+                                    )
+                                }
+                            }
                         }
                         "graphicData" -> {
                             graphicUri = parser.attr("uri")
@@ -1699,6 +1750,17 @@ object DocxParser {
                             rId = parser.attr("embed") ?: parser.attr("link")
                         }
                         "spPr" -> inSpPr = true
+                        "xfrm" -> {
+                            parser.attr("rot")?.toFloatOrNull()?.let { rawRot ->
+                                rotationDeg = ((rawRot / 60000f) % 360f + 360f) % 360f
+                            }
+                        }
+                        "srcRect" -> {
+                            parser.attr("l")?.toFloatOrNull()?.let { cropL = (it / 100000f).coerceIn(0f, 0.49f) }
+                            parser.attr("t")?.toFloatOrNull()?.let { cropT = (it / 100000f).coerceIn(0f, 0.49f) }
+                            parser.attr("r")?.toFloatOrNull()?.let { cropR = (it / 100000f).coerceIn(0f, 0.49f) }
+                            parser.attr("b")?.toFloatOrNull()?.let { cropB = (it / 100000f).coerceIn(0f, 0.49f) }
+                        }
                         "ln" -> {
                             inLn = true
                             parser.attr("w")?.toFloatOrNull()?.let {
@@ -1737,6 +1799,7 @@ object DocxParser {
                     when (parser.localNameCompat()) {
                         "positionH" -> inPosH = false
                         "positionV" -> inPosV = false
+                        "wrapPolygon" -> inWrapPolygon = false
                         "ln" -> inLn = false
                         "spPr" -> inSpPr = false
                     }
@@ -1848,6 +1911,7 @@ object DocxParser {
         }
 
         // 4. Embedded Image
+        val validPolygon = validateWrapPolygon(wrapPolygon)
         val img = loadImageFromRel(zip, rId?.let { rels[it] })
         if (img != null) {
             val finalW = extentWPt ?: img.widthPt
@@ -1861,7 +1925,18 @@ object DocxParser {
                 anchorOffsetYPt = offsetYPt,
                 wrapMode = wrapMode ?: img.wrapMode,
                 relativeFromH = relFromH ?: img.relativeFromH,
-                relativeFromV = relFromV ?: img.relativeFromV
+                relativeFromV = relFromV ?: img.relativeFromV,
+                hasExplicitFloatingAlign = hasExplicitAlign,
+                wrapDistLeftPt = distLPt,
+                wrapDistRightPt = distRPt,
+                wrapDistTopPt = distTPt,
+                wrapDistBottomPt = distBPt,
+                wrapPolygon = validPolygon,
+                rotationDeg = rotationDeg,
+                cropLeftFrac = cropL,
+                cropTopFrac = cropT,
+                cropRightFrac = cropR,
+                cropBottomFrac = cropB
             )
         }
 
@@ -1883,6 +1958,32 @@ object DocxParser {
             )
         }
         return null
+    }
+
+    internal fun validateWrapPolygon(points: List<WordWrapPolygonPoint>): List<WordWrapPolygonPoint> {
+        if (points.size < 3) return emptyList()
+        if (points.any { !it.xFrac.isFinite() || !it.yFrac.isFinite() }) return emptyList()
+        val dedup = ArrayList<WordWrapPolygonPoint>(points.size)
+        for (pt in points) {
+            val prev = dedup.lastOrNull()
+            if (prev == null || kotlin.math.abs(pt.xFrac - prev.xFrac) > 1e-4f || kotlin.math.abs(pt.yFrac - prev.yFrac) > 1e-4f) {
+                dedup.add(pt)
+            }
+        }
+        if (dedup.size > 3) {
+            val first = dedup.first()
+            val last = dedup.last()
+            if (kotlin.math.abs(last.xFrac - first.xFrac) <= 1e-4f && kotlin.math.abs(last.yFrac - first.yFrac) <= 1e-4f) {
+                dedup.removeAt(dedup.lastIndex)
+            }
+        }
+        if (dedup.size < 3) return emptyList()
+        val minX = dedup.minOf { it.xFrac }
+        val maxX = dedup.maxOf { it.xFrac }
+        val minY = dedup.minOf { it.yFrac }
+        val maxY = dedup.maxOf { it.yFrac }
+        if (maxX - minX < 0.01f || maxY - minY < 0.01f) return emptyList()
+        return dedup
     }
 
     private fun parseTextBoxContent(

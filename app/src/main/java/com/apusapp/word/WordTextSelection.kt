@@ -41,7 +41,8 @@ data class SelectableTextBlock(
     val blockIndex: Int,
     val originXPt: Float,
     val originYPt: Float,
-    val layout: StaticLayout
+    val layout: StaticLayout,
+    val logicalParagraphId: Long = -1L
 ) {
     val heightPt: Float get() = layout.height.toFloat()
 }
@@ -106,7 +107,8 @@ object WordTextSelectionHelper {
                             blockIndex = nextIdx++,
                             originXPt = el.xPt,
                             originYPt = el.yPt,
-                            layout = el.staticLayout
+                            layout = el.staticLayout,
+                            logicalParagraphId = el.block.id
                         )
                     )
                 }
@@ -377,7 +379,9 @@ object WordTextSelectionHelper {
         val norm = selection.normalized()
         if (norm.isEmpty || pages.isEmpty()) return ""
 
-        val parts = mutableListOf<String>()
+        val result = StringBuilder()
+        var prevParagraphId: Long = -1L
+        var hasContent = false
         val startP = norm.start.pageIndex.coerceIn(0, pages.lastIndex)
         val endP = norm.end.pageIndex.coerceIn(startP, pages.lastIndex)
 
@@ -403,11 +407,27 @@ object WordTextSelectionHelper {
                 if (segStart < segEnd) {
                     val slice = text.substring(segStart, segEnd).trimEnd('\r', '\n')
                     if (slice.isNotEmpty()) {
-                        parts.add(slice)
+                        val sameLogicalParagraph = hasContent &&
+                            block.logicalParagraphId != -1L &&
+                            block.logicalParagraphId == prevParagraphId
+                        if (hasContent) {
+                            if (sameLogicalParagraph) {
+                                val prevEndsSpace = result.isNotEmpty() && result.last().isWhitespace()
+                                val nextStartsSpace = slice.first().isWhitespace()
+                                if (!prevEndsSpace && !nextStartsSpace) {
+                                    result.append(' ')
+                                }
+                            } else {
+                                result.append("\n\n")
+                            }
+                        }
+                        result.append(slice)
+                        prevParagraphId = block.logicalParagraphId
+                        hasContent = true
                     }
                 }
             }
         }
-        return parts.joinToString("\n\n")
+        return result.toString()
     }
 }

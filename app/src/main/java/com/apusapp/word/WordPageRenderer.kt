@@ -87,11 +87,13 @@ internal fun buildPageCacheKey(
     renderScale: Float,
     searchQuery: String,
     activeMatchIndexOnPage: Int = -1,
-    readingTheme: WordReadingTheme = WordReadingTheme.LIGHT
+    readingTheme: WordReadingTheme = WordReadingTheme.LIGHT,
+    searchCaseSensitive: Boolean = false
 ): String {
     val scaleBucket = (renderScale * 10f).roundToInt()
-    val qHash = searchQuery.trim().lowercase().hashCode()
-    return "$docKey#$pageIndex#$scaleBucket#${readingTheme.name}#$qHash#$activeMatchIndexOnPage"
+    val qNorm = if (searchCaseSensitive) searchQuery.trim() else searchQuery.trim().lowercase()
+    val qHash = qNorm.hashCode()
+    return "$docKey#$pageIndex#$scaleBucket#${readingTheme.name}#$qHash#$activeMatchIndexOnPage#$searchCaseSensitive"
 }
 
 internal fun buildThumbnailCacheKey(
@@ -163,14 +165,16 @@ object WordPageRenderer {
         renderScale: Float,
         searchQuery: String,
         activeMatchIndexOnPage: Int = -1,
-        readingTheme: WordReadingTheme = WordReadingTheme.LIGHT
+        readingTheme: WordReadingTheme = WordReadingTheme.LIGHT,
+        searchCaseSensitive: Boolean = false
     ): String = buildPageCacheKey(
         docKey = docKey,
         pageIndex = pageIndex,
         renderScale = renderScale,
         searchQuery = searchQuery,
         activeMatchIndexOnPage = activeMatchIndexOnPage,
-        readingTheme = readingTheme
+        readingTheme = readingTheme,
+        searchCaseSensitive = searchCaseSensitive
     )
 
     fun getCached(
@@ -179,9 +183,10 @@ object WordPageRenderer {
         renderScale: Float,
         searchQuery: String,
         activeMatchIndexOnPage: Int = -1,
-        readingTheme: WordReadingTheme = WordReadingTheme.LIGHT
+        readingTheme: WordReadingTheme = WordReadingTheme.LIGHT,
+        searchCaseSensitive: Boolean = false
     ): Bitmap? {
-        val exact = bitmapCache.get(cacheKey(docKey, pageIndex, renderScale, searchQuery, activeMatchIndexOnPage, readingTheme))
+        val exact = bitmapCache.get(cacheKey(docKey, pageIndex, renderScale, searchQuery, activeMatchIndexOnPage, readingTheme, searchCaseSensitive))
         if (exact != null && !exact.isRecycled) return exact
         return null
     }
@@ -269,9 +274,10 @@ object WordPageRenderer {
         renderScale: Float,
         searchQuery: String = "",
         activeMatchIndexOnPage: Int = -1,
-        readingTheme: WordReadingTheme = WordReadingTheme.LIGHT
+        readingTheme: WordReadingTheme = WordReadingTheme.LIGHT,
+        searchCaseSensitive: Boolean = false
     ): Bitmap? = withContext(Dispatchers.IO) {
-        val key = cacheKey(docKey, pageIndex, renderScale, searchQuery, activeMatchIndexOnPage, readingTheme)
+        val key = cacheKey(docKey, pageIndex, renderScale, searchQuery, activeMatchIndexOnPage, readingTheme, searchCaseSensitive)
         bitmapCache.get(key)?.let { cached ->
             if (!cached.isRecycled) return@withContext cached
         }
@@ -287,7 +293,8 @@ object WordPageRenderer {
                 maxPixels = WORD_MAX_PAGE_BITMAP_PIXELS,
                 searchQuery = searchQuery,
                 activeMatchIndexOnPage = activeMatchIndexOnPage,
-                readingTheme = readingTheme
+                readingTheme = readingTheme,
+                searchCaseSensitive = searchCaseSensitive
             ) ?: return@renderWithDeduplication null
             bitmapCache.put(key, bitmap)
             bitmap
@@ -331,7 +338,8 @@ object WordPageRenderer {
         maxPixels: Long,
         searchQuery: String,
         activeMatchIndexOnPage: Int,
-        readingTheme: WordReadingTheme
+        readingTheme: WordReadingTheme,
+        searchCaseSensitive: Boolean = false
     ): Bitmap? {
         val page = layoutResult.pages.getOrNull(pageIndex) ?: return null
 
@@ -419,7 +427,7 @@ object WordPageRenderer {
                 el.block.positionType == WordImagePositionType.FLOATING &&
                 el.block.wrapMode.equals("wrapNone", ignoreCase = true)
             ) {
-                drawElement(canvas, el, effScale, q, activeMatchIndexOnPage, matchCounter, readingTheme)
+                drawElement(canvas, el, effScale, q, activeMatchIndexOnPage, matchCounter, readingTheme, searchCaseSensitive)
             }
         }
         page.elements.forEach { el ->
@@ -427,7 +435,7 @@ object WordPageRenderer {
                     el.block.positionType == WordImagePositionType.FLOATING &&
                     el.block.wrapMode.equals("wrapNone", ignoreCase = true))
             ) {
-                drawElement(canvas, el, effScale, q, activeMatchIndexOnPage, matchCounter, readingTheme)
+                drawElement(canvas, el, effScale, q, activeMatchIndexOnPage, matchCounter, readingTheme, searchCaseSensitive)
             }
         }
 
@@ -443,7 +451,8 @@ object WordPageRenderer {
         searchQuery: String,
         activeMatchIndexOnPage: Int,
         matchCounter: IntArray,
-        readingTheme: WordReadingTheme = WordReadingTheme.LIGHT
+        readingTheme: WordReadingTheme = WordReadingTheme.LIGHT,
+        searchCaseSensitive: Boolean = false
     ) {
         when (el) {
             is WordLayoutEngine.LaidOutElement.Paragraph -> {
@@ -459,7 +468,7 @@ object WordPageRenderer {
                 canvas.save()
                 canvas.translate(el.xPt, el.yPt)
                 if (searchQuery.isNotBlank()) {
-                    drawSearchHighlights(canvas, el.staticLayout, searchQuery, activeMatchIndexOnPage, matchCounter)
+                    drawSearchHighlights(canvas, el.staticLayout, searchQuery, activeMatchIndexOnPage, matchCounter, searchCaseSensitive)
                 }
                 drawThemedStaticLayout(canvas, el.staticLayout, readingTheme, hasLightBg)
                 canvas.restore()
@@ -472,7 +481,27 @@ object WordPageRenderer {
                 if (bmp.isRecycled) return
                 val dst = RectF(el.xPt, el.yPt, el.xPt + el.widthPt, el.yPt + el.heightPt)
                 val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                canvas.drawBitmap(bmp, null, dst, imgPaint)
+                val cropL = el.block.cropLeftFrac.coerceIn(0f, 0.49f)
+                val cropT = el.block.cropTopFrac.coerceIn(0f, 0.49f)
+                val cropR = el.block.cropRightFrac.coerceIn(0f, 0.49f)
+                val cropB = el.block.cropBottomFrac.coerceIn(0f, 0.49f)
+                val srcRect = if (cropL > 0f || cropT > 0f || cropR > 0f || cropB > 0f) {
+                    val sl = (cropL * bmp.width).roundToInt().coerceIn(0, bmp.width - 1)
+                    val st = (cropT * bmp.height).roundToInt().coerceIn(0, bmp.height - 1)
+                    val sr = ((1f - cropR) * bmp.width).roundToInt().coerceIn(sl + 1, bmp.width)
+                    val sb = ((1f - cropB) * bmp.height).roundToInt().coerceIn(st + 1, bmp.height)
+                    android.graphics.Rect(sl, st, sr, sb)
+                } else {
+                    null
+                }
+                if (kotlin.math.abs(el.block.rotationDeg) > 0.1f) {
+                    canvas.save()
+                    canvas.rotate(el.block.rotationDeg, dst.centerX(), dst.centerY())
+                    canvas.drawBitmap(bmp, srcRect, dst, imgPaint)
+                    canvas.restore()
+                } else {
+                    canvas.drawBitmap(bmp, srcRect, dst, imgPaint)
+                }
             }
 
             is WordLayoutEngine.LaidOutElement.Table -> {
@@ -788,13 +817,14 @@ object WordPageRenderer {
         layout: StaticLayout,
         query: String,
         activeMatchIndexOnPage: Int,
-        matchCounter: IntArray
+        matchCounter: IntArray,
+        caseSensitive: Boolean = false
     ) {
         val text = layout.text.toString()
         if (text.isEmpty() || query.isEmpty()) return
         var start = 0
         while (start < text.length) {
-            val idx = text.indexOf(query, startIndex = start, ignoreCase = true)
+            val idx = text.indexOf(query, startIndex = start, ignoreCase = !caseSensitive)
             if (idx < 0) break
             val paint = if (matchCounter[0] == activeMatchIndexOnPage) activeSearchHighlightPaint else searchHighlightPaint
             matchCounter[0]++

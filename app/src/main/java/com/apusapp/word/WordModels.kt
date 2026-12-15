@@ -71,6 +71,11 @@ enum class WordImagePositionType {
     FLOATING
 }
 
+data class WordWrapPolygonPoint(
+    val xFrac: Float,
+    val yFrac: Float
+)
+
 data class WordThemeInfo(
     val majorFont: String = "",
     val minorFont: String = "",
@@ -182,7 +187,9 @@ sealed interface WordBlock {
         val indentRightPt: Float = 0f,
         val firstLineIndentPt: Float = 0f,
         val backgroundColorArgb: Long? = null,
-        val bookmarks: List<WordBookmark> = emptyList()
+        val bookmarks: List<WordBookmark> = emptyList(),
+        val keepNext: Boolean = false,
+        val keepLines: Boolean = false
     ) : WordBlock {
         fun plainText(): String = runs.joinToString("") { it.text }
     }
@@ -222,7 +229,18 @@ sealed interface WordBlock {
         val anchorOffsetYPt: Float = 0f,
         val wrapMode: String = "inline",
         val relativeFromH: String = "",
-        val relativeFromV: String = ""
+        val relativeFromV: String = "",
+        val hasExplicitFloatingAlign: Boolean = false,
+        val wrapDistLeftPt: Float? = null,
+        val wrapDistRightPt: Float? = null,
+        val wrapDistTopPt: Float? = null,
+        val wrapDistBottomPt: Float? = null,
+        val wrapPolygon: List<WordWrapPolygonPoint> = emptyList(),
+        val rotationDeg: Float = 0f,
+        val cropLeftFrac: Float = 0f,
+        val cropTopFrac: Float = 0f,
+        val cropRightFrac: Float = 0f,
+        val cropBottomFrac: Float = 0f
     ) : WordBlock
 
     data class PageBreak(
@@ -245,7 +263,18 @@ sealed interface WordBlock {
         val anchorOffsetYPt: Float = 0f,
         val wrapMode: String = "inline",
         val relativeFromH: String = "",
-        val relativeFromV: String = ""
+        val relativeFromV: String = "",
+        val hasExplicitFloatingAlign: Boolean = false,
+        val wrapDistLeftPt: Float? = null,
+        val wrapDistRightPt: Float? = null,
+        val wrapDistTopPt: Float? = null,
+        val wrapDistBottomPt: Float? = null,
+        val wrapPolygon: List<WordWrapPolygonPoint> = emptyList(),
+        val rotationDeg: Float = 0f,
+        val cropLeftFrac: Float = 0f,
+        val cropTopFrac: Float = 0f,
+        val cropRightFrac: Float = 0f,
+        val cropBottomFrac: Float = 0f
     ) : WordBlock
 
     data class MathBlock(
@@ -269,7 +298,18 @@ sealed interface WordBlock {
         val anchorOffsetYPt: Float = 0f,
         val wrapMode: String = "inline",
         val relativeFromH: String = "",
-        val relativeFromV: String = ""
+        val relativeFromV: String = "",
+        val hasExplicitFloatingAlign: Boolean = false,
+        val wrapDistLeftPt: Float? = null,
+        val wrapDistRightPt: Float? = null,
+        val wrapDistTopPt: Float? = null,
+        val wrapDistBottomPt: Float? = null,
+        val wrapPolygon: List<WordWrapPolygonPoint> = emptyList(),
+        val rotationDeg: Float = 0f,
+        val cropLeftFrac: Float = 0f,
+        val cropTopFrac: Float = 0f,
+        val cropRightFrac: Float = 0f,
+        val cropBottomFrac: Float = 0f
     ) : WordBlock
 
     data class TextBox(
@@ -305,7 +345,18 @@ sealed interface WordBlock {
         val anchorOffsetYPt: Float = 0f,
         val wrapMode: String = "inline",
         val relativeFromH: String = "",
-        val relativeFromV: String = ""
+        val relativeFromV: String = "",
+        val hasExplicitFloatingAlign: Boolean = false,
+        val wrapDistLeftPt: Float? = null,
+        val wrapDistRightPt: Float? = null,
+        val wrapDistTopPt: Float? = null,
+        val wrapDistBottomPt: Float? = null,
+        val wrapPolygon: List<WordWrapPolygonPoint> = emptyList(),
+        val rotationDeg: Float = 0f,
+        val cropLeftFrac: Float = 0f,
+        val cropTopFrac: Float = 0f,
+        val cropRightFrac: Float = 0f,
+        val cropBottomFrac: Float = 0f
     ) : WordBlock
 }
 
