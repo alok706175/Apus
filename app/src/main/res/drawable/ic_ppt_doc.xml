@@ -3,17 +3,17 @@
     android:height="48dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Document Page Outline -->
+    <!-- Document Page Outline matching reference PNG (#FEF3EC fill, #EBC5AB border) -->
     <path
-        android:fillColor="#FCF2EA"
-        android:strokeColor="#E2AE8A"
-        android:strokeWidth="0.9"
+        android:fillColor="#FEF3EC"
+        android:strokeColor="#EBC5AB"
+        android:strokeWidth="0.95"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M5.3,2.2 L15.2,2.2 L19.8,6.8 L19.8,20.6 C19.8,21.3 19.2,21.9 18.5,21.9 L5.3,21.9 C4.6,21.9 4.0,21.3 4.0,20.6 L4.0,3.5 C4.0,2.8 4.6,2.2 5.3,2.2 Z" />
-    <!-- Exact Times New Roman / Georgia Serif 'P' Emblem -->
+        android:pathData="M5.5,2.2 L15.0,2.2 L19.6,6.8 L19.6,20.5 C19.6,21.22 19.02,21.8 18.3,21.8 L5.5,21.8 C4.78,21.8 4.2,21.22 4.2,20.5 L4.2,3.5 C4.2,2.78 4.78,2.2 5.5,2.2 Z" />
+    <!-- Centered Bold Serif 'P' (#E15F07) -->
     <path
-        android:fillColor="#E15A00"
+        android:fillColor="#E15F07"
         android:fillType="evenOdd"
-        android:pathData="M8.2,7.8 L13.5,7.8 C15.8,7.8 17.2,8.8 17.2,10.9 C17.2,13.0 15.8,14.1 13.5,14.1 L11.8,14.1 L11.8,16.7 C11.8,17.1 12.1,17.2 12.8,17.3 L12.8,17.8 L7.6,17.8 L7.6,17.3 C8.3,17.2 8.6,17.1 8.6,16.7 L8.6,8.9 C8.6,8.5 8.3,8.4 7.6,8.3 L7.6,7.8 Z M11.8,8.7 L11.8,13.1 L13.4,13.1 C14.7,13.1 15.3,12.3 15.3,10.9 C15.3,9.5 14.7,8.7 13.4,8.7 Z" />
+        android:pathData="M9.0,8.85 L12.75,8.85 C14.3,8.85 15.25,9.6 15.25,11.05 C15.25,12.5 14.3,13.3 12.75,13.3 L11.55,13.3 L11.55,15.35 C11.55,15.65 11.75,15.75 12.3,15.8 L12.3,16.25 L9.0,16.25 L9.0,15.8 C9.55,15.75 9.75,15.65 9.75,15.35 L9.75,9.75 C9.75,9.45 9.55,9.35 9.0,9.3 Z M11.55,9.55 L11.55,12.6 L12.65,12.6 C13.5,12.6 13.9,12.05 13.9,11.05 C13.9,10.05 13.5,9.55 12.65,9.55 Z" />
 </vector>

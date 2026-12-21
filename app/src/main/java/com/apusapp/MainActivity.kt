@@ -27,15 +27,12 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.apusapp.utils.NotificationSettingsManager
 import com.apusapp.ui.screens.AppLockScreen
-import com.apusapp.ui.screens.AuthScreen
 import com.apusapp.ui.screens.MainScreen
 import com.apusapp.ui.screens.AnimatedSplashScreen
 import com.apusapp.ui.theme.PDFUtilityAppTheme
-import com.apusapp.ui.viewmodel.AuthViewModel
 import com.apusapp.ui.viewmodel.LanguageViewModel
 import com.apusapp.ui.viewmodel.ThemeMode
 import com.apusapp.ui.viewmodel.ThemeViewModel
-import com.apusapp.data.model.AuthState
 import com.apusapp.utils.AppLockManager
 import com.apusapp.utils.AppLockType
 import com.apusapp.utils.FileNamingManager
@@ -129,11 +126,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             val themeViewModel: ThemeViewModel = viewModel()
             val languageViewModel: LanguageViewModel = viewModel()
-            val authViewModel: com.apusapp.ui.viewmodel.AuthViewModel = viewModel(
-                factory = com.apusapp.ui.viewmodel.AuthViewModel.provideFactory(this)
-            )
             val themeMode by themeViewModel.themeMode.collectAsState()
-            val authState by authViewModel.authState.collectAsState()
             val isSessionUnlocked by AppLockManager.isSessionUnlocked.collectAsState()
             val lockType by AppLockManager.lockTypeFlow.collectAsState()
             val permissionState by StoragePermissionManager.permissionStateFlow.collectAsState()
@@ -213,7 +206,6 @@ class MainActivity : FragmentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    val isAuthNeeded = authState is com.apusapp.data.model.AuthState.Unauthenticated
                     val isLocked = !isSessionUnlocked && lockType != AppLockType.NONE
 
                     Crossfade(
@@ -226,19 +218,6 @@ class MainActivity : FragmentActivity() {
                                 onSplashFinished = {
                                     showSplashScreen = false
                                 }
-                            )
-                        } else {
-                            Crossfade(
-                                targetState = isAuthNeeded,
-                                animationSpec = tween(300),
-                                label = "AuthCrossfade"
-                            ) { needsAuth ->
-                        if (needsAuth) {
-                            com.apusapp.ui.screens.AuthScreen(
-                                authViewModel = authViewModel,
-                                languageViewModel = languageViewModel,
-                                onAuthSuccess = {},
-                                onContinueAsGuest = {}
                             )
                         } else {
                             Crossfade(
@@ -261,17 +240,14 @@ class MainActivity : FragmentActivity() {
                                     MainScreen(
                                         themeViewModel = themeViewModel,
                                         languageViewModel = languageViewModel,
-                                        authViewModel = authViewModel,
                                         initialPdfFile = externalPdfFile
                                     )
                                 }
                             }
                         }
                     }
-                }
-            }
 
-            val isReadyForHomePermissions = !showSplashScreen && !isAuthNeeded && !isLocked
+                    val isReadyForHomePermissions = !showSplashScreen && !isLocked
 
                     LaunchedEffect(isReadyForHomePermissions) {
                         if (isReadyForHomePermissions &&

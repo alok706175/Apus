@@ -224,7 +224,7 @@ fun VaultScreen(
                                 Icon(Icons.Outlined.Restore, contentDescription = "Restore Selected", tint = MaterialTheme.colorScheme.primary)
                             }
                             IconButton(onClick = { showBatchDeleteDialog = true }) {
-                                Icon(Icons.Outlined.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
+                                Icon(com.apusapp.ui.components.ApusIcons.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
                             }
                         }
                     } else {
@@ -576,7 +576,7 @@ fun VaultScreen(
                                         modifier = Modifier.size(36.dp)
                                     ) {
                                         Icon(
-                                            Icons.Outlined.Delete,
+                                            com.apusapp.ui.components.ApusIcons.Delete,
                                             contentDescription = "Delete",
                                             tint = MaterialTheme.colorScheme.error,
                                             modifier = Modifier.size(20.dp)
@@ -856,7 +856,7 @@ fun VaultScreen(
         AlertDialog(
             onDismissRequest = { showBatchDeleteDialog = false },
             icon = {
-                Icon(Icons.Outlined.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(28.dp))
+                Icon(com.apusapp.ui.components.ApusIcons.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(28.dp))
             },
             title = { Text("Delete ${selectedFiles.size} Files?", fontWeight = FontWeight.Bold) },
             text = { Text("Are you sure you want to permanently delete the selected ${selectedFiles.size} files from Vault? This cannot be undone.") },

@@ -33,9 +33,9 @@ enum class HomeSubSection(val title: String) {
 enum class PdfListFilter(val title: String) {
     ALL("All"),
     PDF_ONLY("PDF"),
-    WORD("Word"),
-    EXCEL("Excel"),
-    PPT("PowerPoint"),
+    WORD("DOC"),
+    EXCEL("XLS"),
+    PPT("PPT"),
     SCANNED("Scanned"),
     MERGED("Merged"),
     COMPRESSED("Compressed"),
@@ -674,7 +674,9 @@ object PdfHelper {
         try {
             if (!file.exists()) return@withContext Result.failure(Exception("File does not exist"))
 
-            val cleanName = if (newDisplayName.endsWith(".pdf", ignoreCase = true)) newDisplayName else "$newDisplayName.pdf"
+            val origExt = file.extension.takeIf { it.isNotBlank() } ?: "pdf"
+            val suffix = ".$origExt"
+            val cleanName = if (newDisplayName.endsWith(suffix, ignoreCase = true)) newDisplayName else "$newDisplayName$suffix"
             val targetFile = File(file.parentFile, cleanName)
 
             if (targetFile.exists() && targetFile.canonicalPath != file.canonicalPath) {

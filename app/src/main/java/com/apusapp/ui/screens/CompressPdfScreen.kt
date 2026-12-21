@@ -243,7 +243,7 @@ fun CompressPdfScreen(
                                     contentAlignment = Alignment.CenterEnd
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Delete,
+                                        imageVector = com.apusapp.ui.components.ApusIcons.Delete,
                                         contentDescription = "Clear",
                                         tint = iconTint,
                                         modifier = Modifier

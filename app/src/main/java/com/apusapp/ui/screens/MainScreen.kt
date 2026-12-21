@@ -115,9 +115,6 @@ fun MainScreen(
     ),
     themeViewModel: ThemeViewModel = viewModel(),
     languageViewModel: LanguageViewModel = viewModel(),
-    authViewModel: com.apusapp.ui.viewmodel.AuthViewModel = viewModel(
-        factory = com.apusapp.ui.viewmodel.AuthViewModel.provideFactory(LocalContext.current)
-    ),
     initialPdfFile: File? = null,
 ) {
     val context = LocalContext.current
@@ -187,6 +184,15 @@ fun MainScreen(
     var fileToDelete by remember { mutableStateOf<File?>(null) }
     var fileForDetails by remember { mutableStateOf<PdfFileItem?>(null) }
     var showSortDialog by remember { mutableStateOf(false) }
+
+    var selectionBottomActive by remember { mutableStateOf(false) }
+    var selectedFileItems by remember { mutableStateOf<List<PdfFileItem>>(emptyList()) }
+    var selectionClearTrigger by remember { mutableIntStateOf(0) }
+    var selectionSelectAllTrigger by remember { mutableIntStateOf(0) }
+    var selectionBatchDeleteTrigger by remember { mutableIntStateOf(0) }
+    var selectionBatchVaultTrigger by remember { mutableIntStateOf(0) }
+    var selectionAllSelected by remember { mutableStateOf(false) }
+    var showBottomSelectionMoreMenu by remember { mutableStateOf(false) }
 
     // Permission Launchers
     val manageStorageLauncher = rememberLauncherForActivityResult(
@@ -1311,6 +1317,63 @@ fun MainScreen(
         )
     }
 
+    val handleSendToTool: (String, File) -> Unit = { toolId, file ->
+        when (toolId) {
+            "compress" -> {
+                compressPdfFile = file
+                isCompressScreenOpen = true
+            }
+            "protect" -> {
+                protectPdfFile = file
+                isProtectScreenOpen = true
+            }
+            "unlock" -> {
+                unlockPdfFile = file
+                isUnlockScreenOpen = true
+            }
+            "rotate" -> {
+                rotatePdfFile = file
+                isRotateScreenOpen = true
+            }
+            "split" -> {
+                splitPdfFile = file
+                isSplitScreenOpen = true
+            }
+            "delete_pages" -> {
+                deletePagesPdfFile = file
+                isDeletePagesScreenOpen = true
+            }
+            "pdf_to_images" -> {
+                pdfToImagesFile = file
+                isPdfToImagesScreenOpen = true
+            }
+            "vault" -> {
+                fileToVault = file
+            }
+            "watermark" -> {
+                currentAction = "watermark"
+                selectedPdfUri = Uri.fromFile(file)
+            }
+            "number_pages" -> {
+                scope.launch(Dispatchers.IO) {
+                    val res = com.apusapp.utils.PdfHelper.addPageNumbersToPdf(context, file)
+                    withContext(Dispatchers.Main) {
+                        res.fold(
+                            onSuccess = {
+                                Toast.makeText(context, "Page numbers added: ${it.name}", Toast.LENGTH_SHORT).show()
+                                viewModel.loadAllFiles(context, forceRefresh = true)
+                            },
+                            onFailure = { Toast.makeText(context, "Failed: ${it.message}", Toast.LENGTH_SHORT).show() }
+                        )
+                    }
+                }
+            }
+            "print" -> {
+                printPdf(context, file)
+            }
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         floatingActionButtonPosition = FabPosition.End,
@@ -1340,47 +1403,211 @@ fun MainScreen(
             }
         },
         bottomBar = {
-            Column {
-                HorizontalDivider(
-                    thickness = 0.7.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                )
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 0.dp,
-                ) {
-                NavTab.entries.forEach { tab ->
-                    val tabLabel = when (tab) {
-                        NavTab.Home -> languageViewModel.getString("tab_home")
-                        NavTab.AllFiles -> languageViewModel.getString("tab_all_files").ifEmpty { languageViewModel.getString("subsection_all_files") }
-                        NavTab.Tools -> languageViewModel.getString("tab_tools")
-                        NavTab.Settings -> languageViewModel.getString("tab_settings")
-                    }
-                    NavigationBarItem(
-                        icon = { Icon(tab.icon, contentDescription = tabLabel) },
-                        label = { Text(tabLabel, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        selected = selectedTab == tab,
-                        onClick = {
-                            com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
-                            selectedTab = tab
-                            if (tab == NavTab.Home) {
-                                viewModel.setHomeSubSection(HomeSubSection.RECENT)
-                                viewModel.loadRecentFiles(context)
-                            } else if (tab == NavTab.AllFiles) {
-                                viewModel.setHomeSubSection(HomeSubSection.ALL_FILES)
+            val showSelectionBar = selectionBottomActive &&
+                (selectedTab == NavTab.Home || selectedTab == NavTab.AllFiles)
+            AnimatedContent(
+                targetState = showSelectionBar,
+                transitionSpec = {
+                    (slideInVertically(animationSpec = tween(220)) { it } + fadeIn(animationSpec = tween(180)))
+                        .togetherWith(slideOutVertically(animationSpec = tween(180)) { it } + fadeOut(animationSpec = tween(140)))
+                },
+                label = "BottomBarSelectionTransition"
+            ) { inSelectionBar ->
+                if (inSelectionBar) {
+                    val singleItem = selectedFileItems.singleOrNull()
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 8.dp
+                    ) {
+                        Column {
+                            HorizontalDivider(
+                                thickness = 0.7.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SelectionBottomBarAction(
+                                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                                    label = "Open",
+                                    enabled = singleItem != null,
+                                    onClick = {
+                                        singleItem?.let {
+                                            val f = File(it.path)
+                                            viewModel.addToRecent(context, f)
+                                            readerUri = it.uri
+                                            readerFile = f
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SelectionBottomBarAction(
+                                    icon = Icons.Outlined.Share,
+                                    label = "Share",
+                                    enabled = selectedFileItems.isNotEmpty(),
+                                    onClick = {
+                                        val files = selectedFileItems.map { File(it.path) }
+                                        if (files.size == 1) {
+                                            sharePdfFile(context, files.first().path)
+                                        } else {
+                                            shareMultipleFiles(context, files)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SelectionBottomBarAction(
+                                    icon = Icons.Outlined.DriveFileRenameOutline,
+                                    label = "Rename",
+                                    enabled = singleItem != null,
+                                    onClick = {
+                                        singleItem?.let {
+                                            fileToRename = File(it.path)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SelectionBottomBarAction(
+                                    icon = com.apusapp.ui.components.ApusIcons.Delete,
+                                    label = "Delete",
+                                    enabled = selectedFileItems.isNotEmpty(),
+                                    onClick = {
+                                        if (singleItem != null) {
+                                            fileToDelete = File(singleItem.path)
+                                        } else {
+                                            selectionBatchDeleteTrigger++
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    SelectionBottomBarAction(
+                                        icon = Icons.Default.MoreVert,
+                                        label = "More",
+                                        enabled = true,
+                                        onClick = { showBottomSelectionMoreMenu = true },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (singleItem != null) {
+                                        PdfFileContextMenu(
+                                            expanded = showBottomSelectionMoreMenu,
+                                            file = singleItem,
+                                            onDismiss = { showBottomSelectionMoreMenu = false },
+                                            onOpen = {
+                                                val f = File(singleItem.path)
+                                                viewModel.addToRecent(context, f)
+                                                readerUri = singleItem.uri
+                                                readerFile = f
+                                            },
+                                            onSaveAs = {
+                                                val f = File(singleItem.path)
+                                                fileToSaveAs = f
+                                                mainSaveAsLauncher.launch(f.name)
+                                            },
+                                            onShare = {
+                                                sharePdfFile(context, singleItem.path)
+                                            },
+                                            onRename = {
+                                                fileToRename = File(singleItem.path)
+                                            },
+                                            onDelete = {
+                                                fileToDelete = File(singleItem.path)
+                                            },
+                                            onShowDetails = {
+                                                fileForDetails = singleItem
+                                            },
+                                            onSendToTool = { toolId ->
+                                                handleSendToTool(toolId, File(singleItem.path))
+                                            },
+                                            onRemoveFromRecent = if (selectedTab == NavTab.Home) {
+                                                {
+                                                    viewModel.removeFromRecent(context, File(singleItem.path))
+                                                    selectionClearTrigger++
+                                                }
+                                            } else null,
+                                            flattenMoreTools = true
+                                        )
+                                    } else {
+                                        DropdownMenu(
+                                            expanded = showBottomSelectionMoreMenu,
+                                            onDismissRequest = { showBottomSelectionMoreMenu = false }
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text(if (selectionAllSelected) "Unselect All" else "Select All") },
+                                                leadingIcon = { Icon(Icons.Outlined.DoneAll, null) },
+                                                onClick = {
+                                                    showBottomSelectionMoreMenu = false
+                                                    selectionSelectAllTrigger++
+                                                }
+                                            )
+                                            if (selectedFileItems.isNotEmpty()) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Move to Private Vault") },
+                                                    leadingIcon = { Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                    onClick = {
+                                                        showBottomSelectionMoreMenu = false
+                                                        selectionBatchVaultTrigger++
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            isSearchActive = false
-                            searchQuery = ""
-                            viewModel.setSearchQuery("")
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                        ),
-                    )
+                        }
+                    }
+                } else {
+                    Column {
+                        HorizontalDivider(
+                            thickness = 0.7.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                        )
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp,
+                        ) {
+                            NavTab.entries.forEach { tab ->
+                                val tabLabel = when (tab) {
+                                    NavTab.Home -> languageViewModel.getString("tab_home")
+                                    NavTab.AllFiles -> languageViewModel.getString("tab_all_files").ifEmpty { languageViewModel.getString("subsection_all_files") }
+                                    NavTab.Tools -> languageViewModel.getString("tab_tools")
+                                    NavTab.Settings -> languageViewModel.getString("tab_settings")
+                                }
+                                NavigationBarItem(
+                                    icon = { Icon(tab.icon, contentDescription = tabLabel) },
+                                    label = { Text(tabLabel, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    selected = selectedTab == tab,
+                                    onClick = {
+                                        com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
+                                        selectedTab = tab
+                                        selectionClearTrigger++
+                                        if (tab == NavTab.Home) {
+                                            viewModel.setHomeSubSection(HomeSubSection.RECENT)
+                                            viewModel.loadRecentFiles(context)
+                                        } else if (tab == NavTab.AllFiles) {
+                                            viewModel.setHomeSubSection(HomeSubSection.ALL_FILES)
+                                        }
+                                        isSearchActive = false
+                                        searchQuery = ""
+                                        viewModel.setSearchQuery("")
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    ),
+                                )
+                            }
+                        }
+                    }
                 }
-            }
             }
         },
     ) { innerPadding ->
@@ -1495,6 +1722,15 @@ fun MainScreen(
                             onRemoveFromRecent = if (tab == NavTab.Home) {
                                 { file -> viewModel.removeFromRecent(context, file) }
                             } else null,
+                            clearSelectionSignal = selectionClearTrigger,
+                            selectAllSignal = selectionSelectAllTrigger,
+                            batchDeleteSignal = selectionBatchDeleteTrigger,
+                            batchVaultSignal = selectionBatchVaultTrigger,
+                            onSelectionChanged = { active, items, allSelected ->
+                                selectionBottomActive = active
+                                selectedFileItems = items
+                                selectionAllSelected = allSelected
+                            },
                             onBrowseAllFiles = {
                                 selectedTab = NavTab.AllFiles
                                 viewModel.setHomeSubSection(HomeSubSection.ALL_FILES)
@@ -1515,62 +1751,7 @@ fun MainScreen(
                             onRename = { fileToRename = it },
                             onDelete = { fileToDelete = it },
                             onShowDetails = { fileForDetails = it },
-                            onSendToTool = { toolId, file ->
-                                when (toolId) {
-                                    "compress" -> {
-                                        compressPdfFile = file
-                                        isCompressScreenOpen = true
-                                    }
-                                    "protect" -> {
-                                        protectPdfFile = file
-                                        isProtectScreenOpen = true
-                                    }
-                                    "unlock" -> {
-                                        unlockPdfFile = file
-                                        isUnlockScreenOpen = true
-                                    }
-                                    "rotate" -> {
-                                        rotatePdfFile = file
-                                        isRotateScreenOpen = true
-                                    }
-                                    "split" -> {
-                                        splitPdfFile = file
-                                        isSplitScreenOpen = true
-                                    }
-                                    "delete_pages" -> {
-                                        deletePagesPdfFile = file
-                                        isDeletePagesScreenOpen = true
-                                    }
-                                    "pdf_to_images" -> {
-                                        pdfToImagesFile = file
-                                        isPdfToImagesScreenOpen = true
-                                    }
-                                    "vault" -> {
-                                        fileToVault = file
-                                    }
-                                    "watermark" -> {
-                                        currentAction = "watermark"
-                                        selectedPdfUri = Uri.fromFile(file)
-                                    }
-                                    "number_pages" -> {
-                                        scope.launch(Dispatchers.IO) {
-                                            val res = com.apusapp.utils.PdfHelper.addPageNumbersToPdf(context, file)
-                                            withContext(Dispatchers.Main) {
-                                                res.fold(
-                                                    onSuccess = {
-                                                        Toast.makeText(context, "Page numbers added: ${it.name}", Toast.LENGTH_SHORT).show()
-                                                        viewModel.loadAllFiles(context, forceRefresh = true)
-                                                    },
-                                                    onFailure = { Toast.makeText(context, "Failed: ${it.message}", Toast.LENGTH_SHORT).show() }
-                                                )
-                                            }
-                                        }
-                                    }
-                                    "print" -> {
-                                        printPdf(context, file)
-                                    }
-                                }
-                            },
+                            onSendToTool = handleSendToTool,
                             onBatchMerge = { files ->
                                 mergeInitialFiles = files
                                 isMergeScreenOpen = true
@@ -1619,7 +1800,6 @@ fun MainScreen(
                         NavTab.Settings -> SettingsContent(
                             themeViewModel = themeViewModel,
                             languageViewModel = languageViewModel,
-                            authViewModel = authViewModel,
                             onOpenLanguageScreen = { isLanguageScreenOpen = true },
                             onOpenPrivacyScreen = { isPrivacyPolicyScreenOpen = true },
                             onOpenAboutScreen = { isAboutScreenOpen = true },
@@ -2135,7 +2315,7 @@ fun MainScreen(
                                                 modifier = Modifier.size(30.dp)
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Outlined.Delete,
+                                                    imageVector = com.apusapp.ui.components.ApusIcons.Delete,
                                                     contentDescription = "Remove SAF Folder",
                                                     tint = MaterialTheme.colorScheme.error,
                                                     modifier = Modifier.size(18.dp)
@@ -2274,10 +2454,21 @@ fun HomeDashboardContent(
     onOpenDuplicates: () -> Unit = {},
     onRemoveFromRecent: ((File) -> Unit)? = null,
     onBrowseAllFiles: () -> Unit = {},
+    clearSelectionSignal: Int = 0,
+    selectAllSignal: Int = 0,
+    batchDeleteSignal: Int = 0,
+    batchVaultSignal: Int = 0,
+    onSelectionChanged: (Boolean, List<PdfFileItem>, Boolean) -> Unit = { _, _, _ -> },
 ) {
     val pullToRefreshState = rememberPullToRefreshState()
     var showRefreshSucceeded by remember { mutableStateOf(false) }
-    val chunkedGridFiles = remember(displayFiles) { displayFiles.chunked(2) }
+    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val gridColumns = when {
+        screenWidthDp >= 840 -> 4
+        screenWidthDp >= 600 -> 3
+        else -> 2
+    }
+    val chunkedGridFiles = remember(displayFiles, gridColumns) { displayFiles.chunked(gridColumns) }
     val isCurrentSectionLoading = (homeSubSection == HomeSubSection.RECENT && isRecentLoading) ||
                                   (homeSubSection == HomeSubSection.ALL_FILES && isScanning)
 
@@ -2298,6 +2489,70 @@ fun HomeDashboardContent(
         selectedPaths = selectedPaths.intersect(currentSet)
         if (selectedPaths.isEmpty()) {
             isMultiSelectMode = false
+        }
+    }
+
+    LaunchedEffect(isMultiSelectMode, selectedPaths, displayFiles) {
+        onSelectionChanged(
+            isMultiSelectMode,
+            displayFiles.filter { it.path in selectedPaths },
+            displayFiles.isNotEmpty() && selectedPaths.size == displayFiles.size
+        )
+    }
+    var lastClearSignal by remember { mutableIntStateOf(clearSelectionSignal) }
+    var lastSelectAllSignal by remember { mutableIntStateOf(selectAllSignal) }
+    var lastBatchDeleteSignal by remember { mutableIntStateOf(batchDeleteSignal) }
+    var lastBatchVaultSignal by remember { mutableIntStateOf(batchVaultSignal) }
+
+    LaunchedEffect(clearSelectionSignal) {
+        if (clearSelectionSignal > lastClearSignal) {
+            lastClearSignal = clearSelectionSignal
+            isMultiSelectMode = false
+            selectedPaths = emptySet()
+        }
+    }
+    LaunchedEffect(selectAllSignal) {
+        if (selectAllSignal > lastSelectAllSignal) {
+            lastSelectAllSignal = selectAllSignal
+            if (displayFiles.isNotEmpty()) {
+                isMultiSelectMode = true
+                val allSelected = selectedPaths.size == displayFiles.size
+                selectedPaths = if (allSelected) emptySet() else displayFiles.map { it.path }.toSet()
+            }
+        }
+    }
+    LaunchedEffect(batchDeleteSignal) {
+        if (batchDeleteSignal > lastBatchDeleteSignal) {
+            lastBatchDeleteSignal = batchDeleteSignal
+            if (selectedPaths.isNotEmpty()) {
+                showBatchDeleteConfirm = true
+            }
+        }
+    }
+    LaunchedEffect(batchVaultSignal) {
+        if (batchVaultSignal > lastBatchVaultSignal) {
+            lastBatchVaultSignal = batchVaultSignal
+            if (selectedPaths.isNotEmpty()) {
+                val filesToVault = displayFiles.filter { it.path in selectedPaths }.map { File(it.path) }
+                val isVaultEmpty = com.apusapp.utils.VaultManager.getVaultFiles(context).isEmpty()
+                val needsPin = isVaultEmpty || !com.apusapp.utils.AppLockManager.hasPinSet(context) || !com.apusapp.utils.AppLockManager.isLockConfigured(context)
+                if (needsPin) {
+                    pendingBatchVaultFiles = filesToVault
+                    showBatchVaultMandatoryPinDialog = true
+                    Toast.makeText(context, "Please set a Vault passcode first (Mandatory)", Toast.LENGTH_SHORT).show()
+                } else {
+                    var moved = 0
+                    filesToVault.forEach { file ->
+                        if (com.apusapp.utils.VaultManager.moveToVault(context, file)) {
+                            moved++
+                        }
+                    }
+                    Toast.makeText(context, "Moved $moved files to Private Vault", Toast.LENGTH_SHORT).show()
+                    onBatchMoveToVault(filesToVault)
+                    isMultiSelectMode = false
+                    selectedPaths = emptySet()
+                }
+            }
         }
     }
 
@@ -2444,185 +2699,60 @@ fun HomeDashboardContent(
                     label = "TopBarModeTransition"
                 ) { inSelection ->
                     if (inSelection) {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shadowElevation = 4.dp,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                        val allSelected = displayFiles.isNotEmpty() && selectedPaths.size == displayFiles.size
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    IconButton(onClick = {
-                                        isMultiSelectMode = false
-                                        selectedPaths = emptySet()
-                                    }) {
-                                        Icon(
-                                            Icons.Default.Close,
-                                            contentDescription = "Exit Selection",
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
-                                    Text(
-                                        text = "${selectedPaths.size} selected",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    // Select All
-                                    IconButton(onClick = {
-                                        if (selectedPaths.size == displayFiles.size) {
-                                            selectedPaths = emptySet()
+                                    .clickable {
+                                        selectedPaths = if (allSelected) {
+                                            emptySet()
                                         } else {
-                                            selectedPaths = displayFiles.map { it.path }.toSet()
+                                            displayFiles.map { it.path }.toSet()
                                         }
-                                    }) {
-                                        Icon(
-                                            imageVector = if (selectedPaths.size == displayFiles.size && displayFiles.isNotEmpty()) Icons.Filled.DoneAll else Icons.Outlined.DoneAll,
-                                            contentDescription = "Select All",
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
                                     }
-
-                                    // Share
-                                    IconButton(
-                                        onClick = {
-                                            val filesToShare = displayFiles.filter { it.path in selectedPaths }.map { File(it.path) }
-                                            shareMultipleFiles(context, filesToShare)
-                                        },
-                                        enabled = selectedPaths.isNotEmpty()
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.Share,
-                                            contentDescription = "Share Selected",
-                                            tint = if (selectedPaths.isNotEmpty()) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.38f)
-                                        )
-                                    }
-
-                                    // Delete
-                                    IconButton(
-                                        onClick = { showBatchDeleteConfirm = true },
-                                        enabled = selectedPaths.isNotEmpty()
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.Delete,
-                                            contentDescription = "Delete Selected",
-                                            tint = if (selectedPaths.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.38f)
-                                        )
-                                    }
-
-                                    // 3 Vertical Dots Menu (Move to Vault, Split, Merge)
-                                    Box {
-                                        IconButton(
-                                            onClick = { showSelectionMoreMenu = true },
-                                            enabled = selectedPaths.isNotEmpty()
-                                        ) {
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = if (allSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    border = if (allSelected) null else BorderStroke(1.8.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)),
+                                    modifier = Modifier.size(20.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (allSelected) {
                                             Icon(
-                                                imageVector = Icons.Default.MoreVert,
-                                                contentDescription = "More Options",
-                                                tint = if (selectedPaths.isNotEmpty()) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.38f)
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Select All",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(14.dp)
                                             )
-                                        }
-                                        DropdownMenu(
-                                            expanded = showSelectionMoreMenu,
-                                            onDismissRequest = { showSelectionMoreMenu = false }
-                                        ) {
-                                            // 1. Move to Vault
-                                            DropdownMenuItem(
-                                                text = { Text("Move to Vault") },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        Icons.Outlined.Shield,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                },
-                                                onClick = {
-                                                    showSelectionMoreMenu = false
-                                                    val filesToVault = displayFiles.filter { it.path in selectedPaths }.map { File(it.path) }
-                                                    val isVaultEmpty = com.apusapp.utils.VaultManager.getVaultFiles(context).isEmpty()
-                                                    val needsPin = isVaultEmpty || !com.apusapp.utils.AppLockManager.hasPinSet(context) || !com.apusapp.utils.AppLockManager.isLockConfigured(context)
-                                                    if (needsPin) {
-                                                        pendingBatchVaultFiles = filesToVault
-                                                        showBatchVaultMandatoryPinDialog = true
-                                                        Toast.makeText(context, "Please set a Vault passcode first (Mandatory)", Toast.LENGTH_SHORT).show()
-                                                    } else {
-                                                        var moved = 0
-                                                        filesToVault.forEach { file ->
-                                                            if (com.apusapp.utils.VaultManager.moveToVault(context, file)) {
-                                                                moved++
-                                                            }
-                                                        }
-                                                        Toast.makeText(context, "Moved $moved files to Private Vault", Toast.LENGTH_SHORT).show()
-                                                        onBatchMoveToVault(filesToVault)
-                                                        isMultiSelectMode = false
-                                                        selectedPaths = emptySet()
-                                                    }
-                                                }
-                                            )
-
-                                            // 2. Split (if only 1 file is selected)
-                                            if (selectedPaths.size == 1) {
-                                                DropdownMenuItem(
-                                                    text = { Text("Split") },
-                                                    leadingIcon = {
-                                                        Icon(
-                                                            Icons.AutoMirrored.Outlined.CallSplit,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier.size(20.dp)
-                                                        )
-                                                    },
-                                                    onClick = {
-                                                        showSelectionMoreMenu = false
-                                                        val fileToSplit = displayFiles.firstOrNull { it.path in selectedPaths }?.let { File(it.path) }
-                                                        if (fileToSplit != null) {
-                                                            isMultiSelectMode = false
-                                                            selectedPaths = emptySet()
-                                                            onSendToTool("split", fileToSplit)
-                                                        }
-                                                    }
-                                                )
-                                            }
-
-                                            // 3. Merge (if at least 2 files are selected)
-                                            if (selectedPaths.size >= 2) {
-                                                DropdownMenuItem(
-                                                    text = { Text("Merge") },
-                                                    leadingIcon = {
-                                                        Icon(
-                                                            Icons.AutoMirrored.Outlined.CallMerge,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier.size(20.dp)
-                                                        )
-                                                    },
-                                                    onClick = {
-                                                        showSelectionMoreMenu = false
-                                                        val filesToMerge = displayFiles.filter { it.path in selectedPaths }.map { File(it.path) }
-                                                        isMultiSelectMode = false
-                                                        selectedPaths = emptySet()
-                                                        onBatchMerge(filesToMerge)
-                                                    }
-                                                )
-                                            }
                                         }
                                     }
                                 }
+                            }
+                            Text(
+                                text = "${selectedPaths.size} selected",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            IconButton(
+                                onClick = {
+                                    isMultiSelectMode = false
+                                    selectedPaths = emptySet()
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Exit Selection",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                         }
                     } else {
@@ -2871,35 +3001,33 @@ fun HomeDashboardContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         PdfListFilter.entries.forEach { filter ->
                             val isSelected = activeFilter == filter
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { onFilterSelected(filter) },
-                                label = {
-                                    Text(
-                                        text = filter.title,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = isSelected,
-                                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                                    selectedBorderColor = MaterialTheme.colorScheme.primary
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clickable { onFilterSelected(filter) }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = filter.title,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                                 )
-                            )
+                                Spacer(modifier = Modifier.height(5.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(22.dp)
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                )
+                            }
                         }
                     }
                 }
@@ -2918,28 +3046,6 @@ fun HomeDashboardContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-                        ) {
-                            Text(
-                                text = if (isCurrentSectionLoading && displayFiles.isEmpty()) {
-                                    if (homeSubSection == HomeSubSection.RECENT) languageViewModel.getString("loading_recent") else languageViewModel.getString("scanning_storage")
-                                } else if (isScanning && homeSubSection == HomeSubSection.ALL_FILES) {
-                                    languageViewModel.getString("scanning")
-                                } else {
-                                    val count = displayFiles.size
-                                    if (homeSubSection == HomeSubSection.RECENT) {
-                                        if (count == 1) languageViewModel.getString("recent_file_singular") else "$count ${languageViewModel.getString("recent_files_plural")}"
-                                    } else {
-                                        if (count == 1) languageViewModel.getString("file_singular") else "$count ${languageViewModel.getString("files_plural")}"
-                                    }
-                                },
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
                         if (isCurrentSectionLoading) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(14.dp),
@@ -3057,12 +3163,21 @@ fun HomeDashboardContent(
                             size = 36.dp,
                             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                         ) {
-                            Icon(
-                                imageVector = if (isGridView) Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
-                                contentDescription = "Toggle View",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(19.dp)
-                            )
+                            if (isGridView) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_list_view_bold),
+                                    contentDescription = "Toggle View",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.GridView,
+                                    contentDescription = "Toggle View",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -3301,7 +3416,7 @@ fun HomeDashboardContent(
                                     )
                                 }
                             }
-                            if (rowFiles.size == 1) {
+                            repeat(gridColumns - rowFiles.size) {
                                 Spacer(modifier = Modifier.weight(1f))
                             }
                         }
@@ -3376,7 +3491,7 @@ private fun rememberDocumentTypeVisual(file: PdfFileItem): DocumentTypeVisual {
                     tint = wordBlue,
                     containerColor = wordBlue.copy(alpha = if (isDark) 0.18f else 0.12f),
                     borderColor = wordBlue.copy(alpha = if (isDark) 0.40f else 0.30f),
-                    badgeLabel = if (ext == "DOC") "DOC" else "DOCX",
+                    badgeLabel = "DOC",
                     drawableRes = R.drawable.ic_word_doc
                 )
             }
@@ -3402,14 +3517,17 @@ private fun rememberDocumentTypeVisual(file: PdfFileItem): DocumentTypeVisual {
                     drawableRes = R.drawable.ic_ppt_doc
                 )
             }
-            else -> DocumentTypeVisual(
-                icon = Icons.Default.PictureAsPdf,
-                tint = primary,
-                containerColor = primaryContainer.copy(alpha = if (isDark) 0.75f else 0.5f),
-                borderColor = primary.copy(alpha = if (isDark) 0.35f else 0.25f),
-                badgeLabel = "PDF",
-                drawableRes = R.drawable.ic_pdf_doc
-            )
+            else -> {
+                val pdfRed = if (isDark) Color(0xFFF87171) else Color(0xFFD32F2F)
+                DocumentTypeVisual(
+                    icon = Icons.Default.PictureAsPdf,
+                    tint = pdfRed,
+                    containerColor = pdfRed.copy(alpha = if (isDark) 0.18f else 0.12f),
+                    borderColor = pdfRed.copy(alpha = if (isDark) 0.40f else 0.30f),
+                    badgeLabel = "PDF",
+                    drawableRes = R.drawable.ic_pdf_doc
+                )
+            }
         }
     }
 }
@@ -3534,7 +3652,7 @@ fun ListPdfFileCard(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = file.name,
+                    text = file.name.substringBeforeLast('.', file.name),
                     style = MaterialTheme.typography.bodyLarge.copy(
                         fontSize = 16.sp,
                         letterSpacing = 0.1.sp
@@ -3552,37 +3670,6 @@ fun ListPdfFileCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-            }
-
-            if (!isSelectionMode) {
-                Box {
-                    TactileIconButton(
-                        onClick = { menuExpanded = true },
-                        size = 36.dp
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = "More Options",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    PdfFileContextMenu(
-                        expanded = menuExpanded,
-                        file = file,
-                        onDismiss = { menuExpanded = false },
-                        onOpen = { onOpen(File(file.path)) },
-                        onSaveAs = onSaveAs,
-                        onShare = onShare,
-                        onRename = onRename,
-                        onDelete = onDelete,
-                        onShowDetails = onShowDetails,
-                        onSendToTool = onSendToTool,
-                        onRemoveFromRecent = onRemoveFromRecent,
-                        removeFromRecentLabel = removeFromRecentLabel
-                    )
-                }
             }
         }
         HorizontalDivider(
@@ -3651,15 +3738,21 @@ fun GridPdfFileCard(
         Column(modifier = Modifier.padding(10.dp)) {
             // Card Preview Area
             val gridDocVisual = rememberDocumentTypeVisual(file)
-            Box(
+            androidx.compose.foundation.layout.BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(115.dp)
+                    .aspectRatio(1.2f)
                     .clip(RoundedCornerShape(12.dp))
                     .background(gridDocVisual.containerColor),
                 contentAlignment = Alignment.Center
             ) {
-                if (thumbnailBitmap != null) {
+                val minDim = minOf(maxWidth, maxHeight)
+                val responsiveIconSize = (minDim * 0.42f).coerceIn(48.dp, 88.dp)
+                val responsiveFallbackIconSize = (minDim * 0.36f).coerceIn(40.dp, 76.dp)
+                val responsiveLabelSize = (minDim.value * 0.105f).coerceIn(13f, 18f).sp
+                val responsiveSpacing = (minDim * 0.05f).coerceIn(4.dp, 10.dp)
+
+                if (gridDocVisual.drawableRes == null && thumbnailBitmap != null) {
                     Image(
                         bitmap = thumbnailBitmap!!.asImageBitmap(),
                         contentDescription = null,
@@ -3672,7 +3765,7 @@ fun GridPdfFileCard(
                             Image(
                                 painter = androidx.compose.ui.res.painterResource(id = gridDocVisual.drawableRes),
                                 contentDescription = gridDocVisual.badgeLabel,
-                                modifier = Modifier.size(42.dp),
+                                modifier = Modifier.size(responsiveIconSize),
                                 contentScale = ContentScale.Fit
                             )
                         } else {
@@ -3680,18 +3773,19 @@ fun GridPdfFileCard(
                                 imageVector = gridDocVisual.icon,
                                 contentDescription = gridDocVisual.badgeLabel,
                                 tint = gridDocVisual.tint,
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(responsiveFallbackIconSize)
                             )
                         }
-                        if (gridDocVisual.badgeLabel != "PDF") {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = gridDocVisual.badgeLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = gridDocVisual.tint
-                            )
-                        }
+                        Spacer(modifier = Modifier.height(responsiveSpacing))
+                        Text(
+                            text = gridDocVisual.badgeLabel,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontSize = responsiveLabelSize,
+                                letterSpacing = 0.5.sp
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = gridDocVisual.tint
+                        )
                     }
                 }
 
@@ -3732,7 +3826,7 @@ fun GridPdfFileCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = file.name,
+                        text = file.name.substringBeforeLast('.', file.name),
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -3742,37 +3836,6 @@ fun GridPdfFileCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-
-                if (!isSelectionMode) {
-                    Box {
-                        TactileIconButton(
-                            onClick = { menuExpanded = true },
-                            size = 32.dp
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MoreVert,
-                                contentDescription = "Options",
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        PdfFileContextMenu(
-                            expanded = menuExpanded,
-                            file = file,
-                            onDismiss = { menuExpanded = false },
-                            onOpen = { onOpen(File(file.path)) },
-                            onSaveAs = onSaveAs,
-                            onShare = onShare,
-                            onRename = onRename,
-                            onDelete = onDelete,
-                            onShowDetails = onShowDetails,
-                            onSendToTool = onSendToTool,
-                            onRemoveFromRecent = onRemoveFromRecent,
-                            removeFromRecentLabel = removeFromRecentLabel
-                        )
-                    }
                 }
             }
         }
@@ -3796,6 +3859,7 @@ fun PdfFileContextMenu(
     onSendToTool: (String) -> Unit,
     onRemoveFromRecent: (() -> Unit)? = null,
     removeFromRecentLabel: String = "Remove from Recent",
+    flattenMoreTools: Boolean = false,
 ) {
     var showMoreTools by remember { mutableStateOf(false) }
     var isProtected by remember(file.path) { mutableStateOf(false) }
@@ -3838,15 +3902,17 @@ fun PdfFileContextMenu(
         scrollState = listMenuScrollState,
         modifier = Modifier.heightIn(max = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.7f).dp)
     ) {
-        if (!showMoreTools) {
-            DropdownMenuItem(
-                text = { Text("Open") },
-                leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                onClick = {
-                    onDismiss()
-                    onOpen()
-                }
-            )
+        if (flattenMoreTools || !showMoreTools) {
+            if (!flattenMoreTools) {
+                DropdownMenuItem(
+                    text = { Text("Open") },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        onDismiss()
+                        onOpen()
+                    }
+                )
+            }
             DropdownMenuItem(
                 text = { Text("Save As") },
                 leadingIcon = { Icon(Icons.Outlined.SaveAs, contentDescription = null, modifier = Modifier.size(18.dp)) },
@@ -3855,25 +3921,27 @@ fun PdfFileContextMenu(
                     onSaveAs()
                 }
             )
+            if (!flattenMoreTools) {
+                DropdownMenuItem(
+                    text = { Text("Share") },
+                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        onDismiss()
+                        onShare()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("Rename") },
+                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        onDismiss()
+                        onRename()
+                    }
+                )
+            }
             DropdownMenuItem(
-                text = { Text("Share") },
-                leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                onClick = {
-                    onDismiss()
-                    onShare()
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("Rename") },
-                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                onClick = {
-                    onDismiss()
-                    onRename()
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("Details") },
-                leadingIcon = { Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                text = { Text(if (flattenMoreTools) "File Info" else "Details") },
+                leadingIcon = { Icon(if (flattenMoreTools) Icons.Outlined.Info else Icons.Default.Info, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 onClick = {
                     onDismiss()
                     onShowDetails()
@@ -3881,7 +3949,7 @@ fun PdfFileContextMenu(
             )
             DropdownMenuItem(
                 text = { Text("Move to Private Vault") },
-                leadingIcon = { Icon(Icons.Outlined.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) },
+                leadingIcon = { Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 onClick = {
                     onDismiss()
                     onSendToTool("vault")
@@ -3897,31 +3965,36 @@ fun PdfFileContextMenu(
                     }
                 )
             }
-            DropdownMenuItem(
-                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp)) },
-                onClick = {
-                    onDismiss()
-                    onDelete()
-                }
-            )
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-            DropdownMenuItem(
-                text = { Text("More", fontWeight = FontWeight.SemiBold) },
-                trailingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowForwardIos, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                onClick = {
-                    showMoreTools = true
-                }
-            )
-        } else {
-            DropdownMenuItem(
-                text = { Text("Back", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold) },
-                leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) },
-                onClick = {
-                    showMoreTools = false
-                }
-            )
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            if (!flattenMoreTools) {
+                DropdownMenuItem(
+                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                    leadingIcon = { Icon(com.apusapp.ui.components.ApusIcons.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        onDismiss()
+                        onDelete()
+                    }
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                DropdownMenuItem(
+                    text = { Text("More", fontWeight = FontWeight.SemiBold) },
+                    trailingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowForwardIos, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                    onClick = {
+                        showMoreTools = true
+                    }
+                )
+            }
+        }
+        if (flattenMoreTools || showMoreTools) {
+            if (!flattenMoreTools) {
+                DropdownMenuItem(
+                    text = { Text("Back", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold) },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        showMoreTools = false
+                    }
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            }
             DropdownMenuItem(
                 text = { Text("Compress") },
                 leadingIcon = { Icon(Icons.Outlined.Compress, contentDescription = null, modifier = Modifier.size(18.dp)) },
@@ -3989,7 +4062,7 @@ fun PdfFileContextMenu(
                 }
             )
             DropdownMenuItem(
-                text = { Text("Print Document") },
+                text = { Text("Print") },
                 leadingIcon = { Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 onClick = {
                     showMoreTools = false
@@ -4119,6 +4192,40 @@ fun ShimmerGridRowPlaceholder() {
     }
 }
 
+@Composable
+private fun SelectionBottomBarAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tint = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(22.dp)
+        )
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 /**
  * Rename PDF Dialog.
  */
@@ -4128,11 +4235,20 @@ fun RenamePdfDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
-    var nameInput by remember { mutableStateOf(file.nameWithoutExtension) }
+    val ext = file.extension.lowercase()
+    val dotExt = if (ext.isNotBlank()) ".$ext" else ""
+    val titleLabel = when (ext) {
+        "pdf" -> "Rename PDF"
+        "doc", "docx" -> "Rename DOC"
+        "xls", "xlsx", "csv" -> "Rename ${ext.uppercase()}"
+        "ppt", "pptx" -> "Rename ${ext.uppercase()}"
+        else -> if (ext.isNotBlank()) "Rename ${ext.uppercase()}" else "Rename File"
+    }
+    var nameInput by remember(file.path) { mutableStateOf(file.nameWithoutExtension) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Rename PDF", fontWeight = FontWeight.Bold) },
+        title = { Text(titleLabel, fontWeight = FontWeight.Bold) },
         text = {
             Column {
                 Text(
@@ -4145,7 +4261,7 @@ fun RenamePdfDialog(
                     value = nameInput,
                     onValueChange = { nameInput = it },
                     singleLine = true,
-                    suffix = { Text(".pdf") },
+                    suffix = if (dotExt.isNotEmpty()) ({ Text(dotExt) }) else null,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 )
@@ -4577,12 +4693,21 @@ fun ToolsContent(
                     modifier = Modifier.size(42.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isToolsGridView) Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
-                            contentDescription = if (isToolsGridView) "Switch to List View" else "Switch to Grid View",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        if (isToolsGridView) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_list_view_bold),
+                                contentDescription = "Switch to List View",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.GridView,
+                                contentDescription = "Switch to Grid View",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -4893,9 +5018,6 @@ fun ToolsGridCard(tool: UtilityToolItem, modifier: Modifier = Modifier, isFullWi
 fun SettingsContent(
     themeViewModel: ThemeViewModel,
     languageViewModel: LanguageViewModel,
-    authViewModel: com.apusapp.ui.viewmodel.AuthViewModel = viewModel(
-        factory = com.apusapp.ui.viewmodel.AuthViewModel.provideFactory(LocalContext.current)
-    ),
     onOpenLanguageScreen: () -> Unit = {},
     onOpenPrivacyScreen: () -> Unit = {},
     onOpenAboutScreen: () -> Unit = {},
@@ -4943,8 +5065,6 @@ fun SettingsContent(
         )
     }
     val activity = context as? android.app.Activity
-    val currentUser by authViewModel.currentUser.collectAsState()
-    val showFallbackPicker by authViewModel.showFallbackAccountPicker.collectAsState()
     val themeMode by themeViewModel.themeMode.collectAsState()
     val currentLanguage by languageViewModel.currentLanguage.collectAsState()
     val isHapticEnabled by com.apusapp.utils.HapticManager.isHapticEnabledFlow.collectAsState()
@@ -5004,19 +5124,6 @@ fun SettingsContent(
         )
     }
 
-    if (showFallbackPicker) {
-        val deviceAccounts by authViewModel.deviceAccounts.collectAsState()
-        GoogleAccountPickerDialog(
-            accounts = deviceAccounts,
-            onAccountSelected = { account ->
-                authViewModel.onSelectGoogleAccount(account)
-            },
-            onDismiss = {
-                authViewModel.dismissFallbackAccountPicker()
-            }
-        )
-    }
-
     if (showPinSetupDialog) {
         com.apusapp.ui.components.PinSetupDialog(
             languageViewModel = languageViewModel,
@@ -5051,25 +5158,6 @@ fun SettingsContent(
                 text = languageViewModel.getString("settings_title"),
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.ExtraBold,
-            )
-        }
-
-        // Account Group
-        SettingsGroupCard(title = languageViewModel.getString("settings_account")) {
-            AccountProfileCard(
-                user = currentUser,
-                onSignInWithApusClick = {
-                    authViewModel.signOut(context)
-                },
-                onSignInWithGoogleClick = {
-                    authViewModel.continueWithGoogle(context)
-                },
-                onSignOutClick = {
-                    authViewModel.signOut(context)
-                },
-                onDeleteAccountClick = { uid ->
-                    authViewModel.deleteAccount(uid)
-                }
             )
         }
 

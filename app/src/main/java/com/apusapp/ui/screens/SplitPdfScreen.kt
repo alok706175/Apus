@@ -638,7 +638,7 @@ fun CustomRangesConfigView(
                             modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.DeleteOutline,
+                                imageVector = com.apusapp.ui.components.ApusIcons.Delete,
                                 contentDescription = "Remove Range",
                                 tint = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(20.dp)

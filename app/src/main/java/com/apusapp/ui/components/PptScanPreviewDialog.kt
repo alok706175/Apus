@@ -146,7 +146,7 @@ fun PptScanPreviewDialog(
                                 activeIdx = activeIdx.coerceAtMost(updated.lastIndex)
                             }
                         ) {
-                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(ApusIcons.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Remove Slide")
                         }

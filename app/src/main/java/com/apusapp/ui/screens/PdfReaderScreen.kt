@@ -1376,7 +1376,7 @@ fun PdfReaderScreen(
                                     text = { Text("Delete", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Medium) },
                                     leadingIcon = {
                                         Icon(
-                                            imageVector = Icons.Outlined.Delete,
+                                            imageVector = com.apusapp.ui.components.ApusIcons.Delete,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.error
                                         )
@@ -2915,7 +2915,7 @@ fun PdfReaderScreen(
                                             },
                                             modifier = Modifier.size(30.dp)
                                         ) {
-                                            Icon(Icons.Outlined.Delete, contentDescription = "Clear Page", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                            Icon(com.apusapp.ui.components.ApusIcons.Delete, contentDescription = "Clear Page", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                                         }
                                         IconButton(
                                             onClick = { showSaveAnnotationChoiceDialog = true },
@@ -3643,7 +3643,7 @@ fun PdfReaderScreen(
                                         onClick = { toggleBookmark(pIndex) },
                                         modifier = Modifier.size(28.dp)
                                     ) {
-                                        Icon(Icons.Outlined.Delete, contentDescription = "Remove", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                                        Icon(com.apusapp.ui.components.ApusIcons.Delete, contentDescription = "Remove", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
                                     }
                                 }
                             }
@@ -4244,7 +4244,7 @@ fun PdfReaderScreen(
             onDismissRequest = { showDeleteDialog = false },
             icon = {
                 Icon(
-                    imageVector = Icons.Outlined.Delete,
+                    imageVector = com.apusapp.ui.components.ApusIcons.Delete,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(32.dp)

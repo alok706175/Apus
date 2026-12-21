@@ -439,7 +439,7 @@ fun ScanPdfScreen(
                             }
                         )
                         ScanToolActionItem(
-                            icon = Icons.Outlined.Delete,
+                            icon = com.apusapp.ui.components.ApusIcons.Delete,
                             label = "Delete",
                             tint = MaterialTheme.colorScheme.error,
                             onClick = {

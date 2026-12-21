@@ -589,7 +589,7 @@ fun DeletePagesScreen(
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Icon(
-                            imageVector = if (item.isSelectedForDeletion) Icons.Default.RestoreFromTrash else Icons.Default.Delete,
+                            imageVector = if (item.isSelectedForDeletion) Icons.Default.RestoreFromTrash else com.apusapp.ui.components.ApusIcons.Delete,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
@@ -817,7 +817,7 @@ private fun DeletePageCard(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Default.Delete,
+                                    imageVector = com.apusapp.ui.components.ApusIcons.Delete,
                                     contentDescription = "Marked for Deletion",
                                     tint = Color.White,
                                     modifier = Modifier.size(20.dp)

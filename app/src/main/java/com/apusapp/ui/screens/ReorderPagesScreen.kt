@@ -503,7 +503,7 @@ fun ReorderPagesScreen(
                                         },
                                         modifier = Modifier.size(28.dp)
                                     ) {
-                                        Icon(Icons.Outlined.Delete, contentDescription = "Delete Page", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                        Icon(com.apusapp.ui.components.ApusIcons.Delete, contentDescription = "Delete Page", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                                     }
                                 }
 
@@ -592,7 +592,7 @@ fun ReorderPagesScreen(
                                         modifier = Modifier.size(32.dp)
                                     ) {
                                         Icon(
-                                            Icons.Outlined.DeleteOutline,
+                                            com.apusapp.ui.components.ApusIcons.Delete,
                                             contentDescription = "Delete Page",
                                             tint = if (pageItems.size > 1) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                                             modifier = Modifier.size(16.dp)
