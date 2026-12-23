@@ -223,7 +223,7 @@ fun UnlockPdfScreen(
                                     verticalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Outlined.LockOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Icon(com.apusapp.ui.components.ApusIcons.LockOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
                                             "Permission Restrictions Detected",
@@ -244,7 +244,7 @@ fun UnlockPdfScreen(
                                             .height(52.dp),
                                         shape = RoundedCornerShape(14.dp)
                                     ) {
-                                        Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(com.apusapp.ui.components.ApusIcons.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text("Remove All Restrictions", fontWeight = FontWeight.Bold)
                                     }
@@ -337,7 +337,7 @@ fun UnlockPdfScreen(
                                             .height(52.dp),
                                         shape = RoundedCornerShape(14.dp)
                                     ) {
-                                        Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(com.apusapp.ui.components.ApusIcons.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text("Unlock Document", fontWeight = FontWeight.Bold)
                                     }
@@ -424,7 +424,7 @@ fun UnlockPdfScreen(
             initialFileName = initialName,
             title = "Save Unlocked File",
             confirmButtonText = "Unlock",
-            confirmButtonIcon = Icons.Default.LockOpen,
+            confirmButtonIcon = com.apusapp.ui.components.ApusIcons.LockOpen,
             onDismiss = { showNameInputDialog = false },
             onConfirm = { finalName ->
                 showNameInputDialog = false
@@ -562,7 +562,7 @@ private fun UnlockEmptyState(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Outlined.LockOpen,
+                imageVector = com.apusapp.ui.components.ApusIcons.LockOpen,
                 contentDescription = null,
                 modifier = Modifier.size(48.dp),
                 tint = MaterialTheme.colorScheme.primary

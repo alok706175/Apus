@@ -169,7 +169,7 @@ fun VaultScreen(
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Shield,
+                                        imageVector = com.apusapp.ui.components.ApusIcons.PrivateVault,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(20.dp)
@@ -416,8 +416,8 @@ fun VaultScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.Shield,
-                                    contentDescription = "Shield",
+                                    imageVector = com.apusapp.ui.components.ApusIcons.PrivateVault,
+                                    contentDescription = "Private Vault",
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(22.dp)
                                 )

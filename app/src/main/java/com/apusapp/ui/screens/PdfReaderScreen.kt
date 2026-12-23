@@ -1410,7 +1410,7 @@ fun PdfReaderScreen(
                                             text = { Text("Remove Password", fontWeight = FontWeight.Medium) },
                                             leadingIcon = {
                                                 Icon(
-                                                    imageVector = Icons.Outlined.LockOpen,
+                                                    imageVector = com.apusapp.ui.components.ApusIcons.LockOpen,
                                                     contentDescription = null,
                                                     tint = MaterialTheme.colorScheme.primary
                                                 )

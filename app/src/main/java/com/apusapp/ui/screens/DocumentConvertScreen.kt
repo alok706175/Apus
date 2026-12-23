@@ -249,7 +249,7 @@ fun DocumentConvertScreen(
                     if (f == null) {
                         val promptText = when (direction) {
                             ConvertDirection.PDF_TO_WORD -> "Select a PDF document to convert into an editable Word (.docx) file."
-                            ConvertDirection.WORD_TO_PDF -> "Select a Word (.doc or .docx) document to convert into a vector PDF."
+                            ConvertDirection.WORD_TO_PDF -> "Select a Word (.doc or .docx) document to convert into a PDF."
                             ConvertDirection.EXCEL_TO_PDF -> "Select an Excel (.xls, .xlsx, .csv) workbook to export as PDF."
                             ConvertDirection.PPT_TO_PDF -> "Select a PowerPoint (.ppt or .pptx) presentation to export as PDF."
                         }

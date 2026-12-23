@@ -52,7 +52,7 @@ object AppStrings {
             "tool_pdf_to_word" to "PDF to Word",
             "tool_pdf_to_word_desc" to "Convert PDF (text & scanned OCR) to .docx.",
             "tool_word_to_pdf" to "Word to PDF",
-            "tool_word_to_pdf_desc" to "Convert DOC / DOCX to vector PDF.",
+            "tool_word_to_pdf_desc" to "Convert DOC / DOCX to PDF.",
             "tool_excel_to_pdf" to "Excel to PDF",
             "tool_excel_to_pdf_desc" to "Convert XLS / XLSX / CSV to PDF.",
             "tool_ppt_to_pdf" to "PowerPoint to PDF",

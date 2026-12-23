@@ -140,6 +140,15 @@ object StorageLocationManager {
         }
     }
 
+    fun getSavedCustomFolderName(context: Context): String? {
+        init(context)
+        return prefs?.getString(KEY_CUSTOM_FOLDER_NAME, null)
+    }
+
+    fun previewCustomFolderName(context: Context, treeUri: Uri): String {
+        return resolveReadablePath(context, treeUri) ?: "Selected Folder"
+    }
+
     private fun resolveReadablePath(context: Context, treeUri: Uri): String? {
         try {
             val docId = DocumentsContract.getTreeDocumentId(treeUri)

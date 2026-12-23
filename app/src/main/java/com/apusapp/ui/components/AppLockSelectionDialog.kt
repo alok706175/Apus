@@ -348,10 +348,22 @@ fun AppLockSelectionDialog(
         ) {
 
                 // Master Toggle: Enable App Lock
+                val toggleAppLock: (Boolean) -> Unit = { enabled ->
+                    HapticManager.light()
+                    if (!enabled) {
+                        showDisableConfirmDialog = true
+                    } else {
+                        // Turning ON: Prompt user to add a new unlock method
+                        showAddMethodDialog = true
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { toggleAppLock(!isLockEnabled) }
                 ) {
                     Row(
                         modifier = Modifier
@@ -375,15 +387,7 @@ fun AppLockSelectionDialog(
                         }
                         Switch(
                             checked = isLockEnabled,
-                            onCheckedChange = { enabled ->
-                                HapticManager.light()
-                                if (!enabled) {
-                                    showDisableConfirmDialog = true
-                                } else {
-                                    // Turning ON: Prompt user to add a new unlock method
-                                    showAddMethodDialog = true
-                                }
-                            }
+                            onCheckedChange = toggleAppLock
                         )
                     }
                 }

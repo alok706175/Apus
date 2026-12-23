@@ -7,7 +7,11 @@ import android.util.Patterns
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -20,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -51,6 +56,7 @@ enum class FeedbackTopic(val label: String, val icon: ImageVector, val subjectPr
     OTHER("Other", Icons.Outlined.MoreHoriz, "Inquiry")
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ContactDeveloperDialog(
     versionName: String,
@@ -64,15 +70,19 @@ fun ContactDeveloperDialog(
     val recipientEmail = "deepaksinghrajput8747@gmail.com"
 
     var selectedTopic by remember { mutableStateOf(FeedbackTopic.FEATURE) }
+    var topicDropdownExpanded by remember { mutableStateOf(false) }
+    var customTopic by remember { mutableStateOf("") }
     var userName by remember { mutableStateOf("") }
     var userEmail by remember { mutableStateOf("") }
     var userMessage by remember { mutableStateOf("") }
 
+    var isCustomTopicFocused by remember { mutableStateOf(false) }
     var isNameFocused by remember { mutableStateOf(false) }
     var isEmailFocused by remember { mutableStateOf(false) }
     var isMessageFocused by remember { mutableStateOf(false) }
-    val isAnyFocused = isNameFocused || isEmailFocused || isMessageFocused
+    val isAnyFocused = isCustomTopicFocused || isNameFocused || isEmailFocused || isMessageFocused
 
+    var customTopicError by remember { mutableStateOf(false) }
     var nameError by remember { mutableStateOf(false) }
     var emailError by remember { mutableStateOf<String?>(null) }
     var messageError by remember { mutableStateOf(false) }
@@ -100,6 +110,13 @@ fun ContactDeveloperDialog(
 
     fun validate(): Boolean {
         var isValid = true
+
+        if (selectedTopic == FeedbackTopic.OTHER && customTopic.trim().isBlank()) {
+            customTopicError = true
+            isValid = false
+        } else {
+            customTopicError = false
+        }
 
         if (userName.trim().isBlank()) {
             nameError = true
@@ -223,93 +240,130 @@ fun ContactDeveloperDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // 1. Topic Selector
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Select Topic",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    // 1. Topic Dropdown Selector & Optional Custom Topic Field
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        ExposedDropdownMenuBox(
+                            expanded = topicDropdownExpanded,
+                            onExpandedChange = {
+                                HapticManager.light()
+                                keyboardController?.hide()
+                                topicDropdownExpanded = !topicDropdownExpanded
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            FeedbackTopic.values().take(2).forEach { topic ->
-                                val isSelected = selectedTopic == topic
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                    border = if (isSelected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable {
+                            OutlinedTextField(
+                                value = selectedTopic.label,
+                                onValueChange = {},
+                                readOnly = true,
+                                singleLine = true,
+                                label = { Text("Select Topic") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = selectedTopic.icon,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                trailingIcon = {
+                                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = topicDropdownExpanded)
+                                },
+                                colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .menuAnchor()
+                                    .fillMaxWidth()
+                            )
+
+                            ExposedDropdownMenu(
+                                expanded = topicDropdownExpanded,
+                                onDismissRequest = { topicDropdownExpanded = false },
+                                modifier = Modifier.background(MaterialTheme.colorScheme.surface)
+                            ) {
+                                FeedbackTopic.values().forEach { topic ->
+                                    val isSelected = selectedTopic == topic
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = topic.label,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = topic.icon,
+                                                contentDescription = null,
+                                                tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        },
+                                        trailingIcon = if (isSelected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Check,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        } else null,
+                                        contentPadding = ExposedDropdownMenuDefaults.ItemContentPadding,
+                                        onClick = {
                                             HapticManager.light()
                                             selectedTopic = topic
+                                            topicDropdownExpanded = false
+                                            if (topic != FeedbackTopic.OTHER) {
+                                                customTopicError = false
+                                            }
                                         }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = topic.icon,
-                                            contentDescription = null,
-                                            tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = topic.label,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                    )
                                 }
                             }
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+
+                        AnimatedVisibility(
+                            visible = selectedTopic == FeedbackTopic.OTHER,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
                         ) {
-                            FeedbackTopic.values().drop(2).forEach { topic ->
-                                val isSelected = selectedTopic == topic
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                    border = if (isSelected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable {
-                                            HapticManager.light()
-                                            selectedTopic = topic
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Spacer(modifier = Modifier.height(14.dp))
+                                OutlinedTextField(
+                                    value = customTopic,
+                                    onValueChange = {
+                                        customTopic = it
+                                        if (customTopicError && it.trim().isNotBlank()) {
+                                            customTopicError = false
                                         }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center
-                                    ) {
+                                    },
+                                    label = { Text("Your Topic") },
+                                    placeholder = { Text("Write about your topic...") },
+                                    leadingIcon = {
                                         Icon(
-                                            imageVector = topic.icon,
+                                            imageVector = Icons.Outlined.Edit,
                                             contentDescription = null,
-                                            tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
+                                            tint = if (customTopicError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = topic.label,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
+                                    },
+                                    isError = customTopicError,
+                                    supportingText = if (customTopicError) {
+                                        { Text("This is compulsory", color = MaterialTheme.colorScheme.error) }
+                                    } else null,
+                                    maxLines = 3,
+                                    keyboardOptions = KeyboardOptions(
+                                        capitalization = KeyboardCapitalization.Sentences,
+                                        keyboardType = KeyboardType.Text,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onFocusChanged { isCustomTopicFocused = it.isFocused }
+                                )
                             }
                         }
                     }
@@ -412,7 +466,9 @@ fun ContactDeveloperDialog(
                     onClick = {
                         if (!validate()) {
                             HapticManager.error()
-                            if (nameError) {
+                            if (customTopicError) {
+                                Toast.makeText(context, "Topic: This is compulsory", Toast.LENGTH_SHORT).show()
+                            } else if (nameError) {
                                 Toast.makeText(context, "Name: This is compulsory", Toast.LENGTH_SHORT).show()
                             } else if (emailError != null) {
                                 Toast.makeText(context, if (emailError == "This is compulsory") "Email ID: This is compulsory" else emailError!!, Toast.LENGTH_SHORT).show()
@@ -423,11 +479,21 @@ fun ContactDeveloperDialog(
                         }
 
                         HapticManager.performHaptic()
-                        val subject = "[Apus] ${selectedTopic.subjectPrefix}: ${selectedTopic.label} (v$versionName)"
+                        val trimmedCustomTopic = customTopic.trim()
+                        val topicForSubject = if (selectedTopic == FeedbackTopic.OTHER && trimmedCustomTopic.isNotBlank()) {
+                            trimmedCustomTopic
+                        } else {
+                            selectedTopic.label
+                        }
+                        val subject = "[Apus] ${selectedTopic.subjectPrefix}: $topicForSubject (v$versionName)"
                         val emailBody = buildString {
                             append("Name: ${userName.trim()}\n")
                             append("Email: ${userEmail.trim()}\n")
-                            append("Topic: ${selectedTopic.label}\n\n")
+                            if (selectedTopic == FeedbackTopic.OTHER && trimmedCustomTopic.isNotBlank()) {
+                                append("Topic: Other - $trimmedCustomTopic\n\n")
+                            } else {
+                                append("Topic: ${selectedTopic.label}\n\n")
+                            }
                             append("Message:\n")
                             append(userMessage.trim())
                             append("\n\n------------------------------\n")

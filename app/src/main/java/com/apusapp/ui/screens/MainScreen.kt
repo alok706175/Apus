@@ -288,6 +288,7 @@ fun MainScreen(
     var isDeletePagesScreenOpen by remember { mutableStateOf(false) }
     var deletePagesPdfFile by remember { mutableStateOf<File?>(null) }
     var isLanguageScreenOpen by remember { mutableStateOf(false) }
+    var isSaveLocationScreenOpen by remember { mutableStateOf(false) }
     var isPrivacyPolicyScreenOpen by remember { mutableStateOf(false) }
     var isConvertScreenOpen by remember { mutableStateOf(false) }
     var convertDirection by remember { mutableStateOf(ConvertDirection.PDF_TO_WORD) }
@@ -824,6 +825,18 @@ fun MainScreen(
         return
     }
 
+    if (isSaveLocationScreenOpen) {
+        BackHandler { isSaveLocationScreenOpen = false }
+        val currentSaveLoc by com.apusapp.utils.StorageLocationManager.currentLocationFlow.collectAsState()
+        com.apusapp.ui.components.SaveLocationSelectionScreen(
+            currentLocation = currentSaveLoc,
+            languageViewModel = languageViewModel,
+            onLocationSelected = { isSaveLocationScreenOpen = false },
+            onNavigateBack = { isSaveLocationScreenOpen = false }
+        )
+        return
+    }
+
     if (isPrivacyPolicyScreenOpen) {
         BackHandler { isPrivacyPolicyScreenOpen = false }
         PrivacyPolicyScreen(
@@ -1190,7 +1203,7 @@ fun MainScreen(
                 id = "scan_pdf",
                 title = languageViewModel.getString("tool_scan"),
                 description = languageViewModel.getString("tool_scan_desc"),
-                icon = Icons.Outlined.DocumentScanner,
+                icon = com.apusapp.ui.components.ApusIcons.DocumentScanner,
                 onClick = { isScanScreenOpen = true },
             ),
             UtilityToolItem(
@@ -1237,7 +1250,7 @@ fun MainScreen(
                 id = "unlock_pdf",
                 title = languageViewModel.getString("tool_unlock"),
                 description = languageViewModel.getString("tool_unlock_desc"),
-                icon = Icons.Outlined.LockOpen,
+                icon = com.apusapp.ui.components.ApusIcons.LockOpen,
                 onClick = {
                     unlockPdfFile = null
                     isUnlockScreenOpen = true
@@ -1262,13 +1275,6 @@ fun MainScreen(
                     pdfToImagesFile = null
                     isPdfToImagesScreenOpen = true
                 },
-            ),
-            UtilityToolItem(
-                id = "pdf_to_text",
-                title = languageViewModel.getString("tool_pdf_to_text"),
-                description = languageViewModel.getString("tool_pdf_to_text_desc"),
-                icon = Icons.Outlined.Description,
-                onClick = { showPdfToTextPicker = true },
             ),
             UtilityToolItem(
                 id = "pdf_to_word",
@@ -1394,9 +1400,9 @@ fun MainScreen(
                     modifier = Modifier.size(56.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.DocumentScanner,
+                        imageVector = com.apusapp.ui.components.ApusIcons.DocumentScanner,
                         contentDescription = "Scan PDF",
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(26.dp),
                         tint = Color.White
                     )
                 }
@@ -1550,7 +1556,7 @@ fun MainScreen(
                                             if (selectedFileItems.isNotEmpty()) {
                                                 DropdownMenuItem(
                                                     text = { Text("Move to Private Vault") },
-                                                    leadingIcon = { Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                    leadingIcon = { Icon(com.apusapp.ui.components.ApusIcons.PrivateVault, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                                     onClick = {
                                                         showBottomSelectionMoreMenu = false
                                                         selectionBatchVaultTrigger++
@@ -1801,6 +1807,7 @@ fun MainScreen(
                             themeViewModel = themeViewModel,
                             languageViewModel = languageViewModel,
                             onOpenLanguageScreen = { isLanguageScreenOpen = true },
+                            onOpenSaveLocationScreen = { isSaveLocationScreenOpen = true },
                             onOpenPrivacyScreen = { isPrivacyPolicyScreenOpen = true },
                             onOpenAboutScreen = { isAboutScreenOpen = true },
                             onOpenAppLockVerify = { appLockAuthTarget = "settings"; isAppLockVerifyScreenOpen = true },
@@ -2145,7 +2152,7 @@ fun MainScreen(
         val folderName = targetVaultFile.parentFile?.name ?: "Storage"
         AlertDialog(
             onDismissRequest = { fileToVault = null },
-            icon = { Icon(Icons.Outlined.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            icon = { Icon(com.apusapp.ui.components.ApusIcons.PrivateVault, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text("Move to Private Vault?", fontWeight = FontWeight.Bold) },
             text = { Text("\"${targetVaultFile.name}\" will be encrypted and hidden from other apps. When restored, it will return directly to its original folder (\"$folderName\") with this exact name.") },
             confirmButton = {
@@ -2870,7 +2877,7 @@ fun HomeDashboardContent(
                                                 containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Outlined.Shield,
+                                                    imageVector = com.apusapp.ui.components.ApusIcons.PrivateVault,
                                                     contentDescription = "Private Vault",
                                                     tint = MaterialTheme.colorScheme.primary,
                                                     modifier = Modifier.size(20.dp)
@@ -3949,7 +3956,7 @@ fun PdfFileContextMenu(
             )
             DropdownMenuItem(
                 text = { Text("Move to Private Vault") },
-                leadingIcon = { Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                leadingIcon = { Icon(com.apusapp.ui.components.ApusIcons.PrivateVault, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 onClick = {
                     onDismiss()
                     onSendToTool("vault")
@@ -4007,7 +4014,7 @@ fun PdfFileContextMenu(
             if (isProtected) {
                 DropdownMenuItem(
                     text = { Text("Unlock") },
-                    leadingIcon = { Icon(Icons.Outlined.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { Icon(com.apusapp.ui.components.ApusIcons.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     onClick = {
                         showMoreTools = false
                         onDismiss()
@@ -4638,43 +4645,41 @@ fun ToolsContent(
 ) {
     val context = LocalContext.current
     val toolsPrefs = remember { context.getSharedPreferences("tools_prefs", Context.MODE_PRIVATE) }
-    var isToolsGridView by rememberSaveable { mutableStateOf(toolsPrefs.getBoolean("tools_grid_view", false)) }
+    var isToolsGridView by rememberSaveable { mutableStateOf(toolsPrefs.getBoolean("tools_grid_view", true)) }
 
     val filteredTools = remember(searchQuery, allTools) {
         if (searchQuery.isEmpty()) allTools
         else allTools.filter { it.title.contains(searchQuery, ignoreCase = true) || it.description.contains(searchQuery, ignoreCase = true) }
     }
 
-    // Categorized Tools mapping
-    val essentialIds = remember { setOf("merge_pdf", "compress_pdf", "scan_pdf", "rotate_pdf", "split_pdf", "delete_pages") }
-    val conversionIds = remember {
-        setOf(
-            "pdf_to_word",
-            "word_to_pdf",
-            "excel_to_pdf",
-            "ppt_to_pdf",
-            "image_to_pdf",
-            "pdf_to_images",
-            "pdf_to_text"
-        )
+    val spotlightTools = remember(filteredTools) {
+        val scan = filteredTools.firstOrNull { it.id == "scan_pdf" }
+        val wordToPdf = filteredTools.firstOrNull { it.id == "word_to_pdf" }
+        listOfNotNull(scan, wordToPdf)
     }
-    val securityIds = remember { setOf("protect_pdf", "unlock_pdf") }
 
-    val essentialTools = remember(filteredTools) { filteredTools.filter { it.id in essentialIds } }
-    val conversionTools = remember(filteredTools) { filteredTools.filter { it.id in conversionIds } }
-    val securityTools = remember(filteredTools) { filteredTools.filter { it.id in securityIds } }
+    // Categorized Tools mapping (ordered per category)
+    val organizeIds = remember { listOf("merge_pdf", "split_pdf", "compress_pdf", "rotate_pdf", "delete_pages") }
+    val convertFromPdfIds = remember { listOf("pdf_to_images", "pdf_to_word") }
+    val convertToPdfIds = remember { listOf("image_to_pdf", "excel_to_pdf", "ppt_to_pdf") }
+    val securityIds = remember { listOf("protect_pdf", "unlock_pdf") }
+
+    val organizeTools = remember(filteredTools) { organizeIds.mapNotNull { id -> filteredTools.firstOrNull { it.id == id } } }
+    val convertFromPdfTools = remember(filteredTools) { convertFromPdfIds.mapNotNull { id -> filteredTools.firstOrNull { it.id == id } } }
+    val convertToPdfTools = remember(filteredTools) { convertToPdfIds.mapNotNull { id -> filteredTools.firstOrNull { it.id == id } } }
+    val securityTools = remember(filteredTools) { securityIds.mapNotNull { id -> filteredTools.firstOrNull { it.id == id } } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // Header
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 4.dp),
+                    .padding(top = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -4689,7 +4694,7 @@ fun ToolsContent(
                         toolsPrefs.edit().putBoolean("tools_grid_view", isToolsGridView).apply()
                     },
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                     modifier = Modifier.size(42.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -4697,15 +4702,15 @@ fun ToolsContent(
                             Icon(
                                 painter = painterResource(R.drawable.ic_list_view_bold),
                                 contentDescription = "Switch to List View",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp)
                             )
                         } else {
                             Icon(
                                 imageVector = Icons.Outlined.GridView,
                                 contentDescription = "Switch to Grid View",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -4713,7 +4718,7 @@ fun ToolsContent(
             }
         }
 
-        // Search Bar
+        // Pill Search Bar
         item {
             OutlinedTextField(
                 value = searchQuery,
@@ -4723,7 +4728,7 @@ fun ToolsContent(
                     Icon(
                         imageVector = Icons.Outlined.Search,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 },
                 trailingIcon = {
@@ -4734,12 +4739,12 @@ fun ToolsContent(
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(24.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    unfocusedBorderColor = Color.Transparent,
                 ),
                 singleLine = true,
             )
@@ -4789,53 +4794,92 @@ fun ToolsContent(
                 }
             } else {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                    val toolGridColumns = when {
+                        screenWidthDp >= 840 -> 4
+                        screenWidthDp >= 600 -> 3
+                        else -> 2
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (isToolsGridView) {
-                            for (row in filteredTools.chunked(2)) {
+                            for (row in filteredTools.chunked(toolGridColumns)) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(androidx.compose.foundation.layout.IntrinsicSize.Max),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     for (tool in row) {
                                         ToolsGridCard(
                                             tool = tool,
-                                            modifier = if (row.size == 1) Modifier.fillMaxWidth() else Modifier.weight(1f),
-                                            isFullWidth = (row.size == 1)
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight(),
+                                            isFullWidth = false
                                         )
+                                    }
+                                    repeat(toolGridColumns - row.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
                             }
                         } else {
-                            for (tool in filteredTools) {
-                                ToolsGridCard(
-                                    tool = tool,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    isFullWidth = true
-                                )
-                            }
+                            ToolsGroupedListCard(tools = filteredTools)
                         }
                     }
                 }
             }
         } else {
+            // Hero Quick Actions Spotlight
+            if (spotlightTools.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(androidx.compose.foundation.layout.IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        spotlightTools.forEach { tool ->
+                            ToolHeroSpotlightCard(
+                                tool = tool,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+                    }
+                }
+            }
+
             // Categorized Sections
-            if (essentialTools.isNotEmpty()) {
+            if (organizeTools.isNotEmpty()) {
                 item {
                     ToolsCategorySection(
-                        title = languageViewModel.getString("tools_cat_essential"),
-                        icon = Icons.Outlined.Bolt,
-                        tools = essentialTools,
+                        title = "Organize PDF",
+                        icon = com.apusapp.ui.components.ApusIcons.CategoryOrganize,
+                        tools = organizeTools,
                         isGridView = isToolsGridView
                     )
                 }
             }
 
-            if (conversionTools.isNotEmpty()) {
+            if (convertFromPdfTools.isNotEmpty()) {
                 item {
                     ToolsCategorySection(
-                        title = languageViewModel.getString("tools_cat_conversions"),
-                        icon = Icons.Outlined.Collections,
-                        tools = conversionTools,
+                        title = "Convert from PDF",
+                        icon = com.apusapp.ui.components.ApusIcons.CategoryConvertFrom,
+                        tools = convertFromPdfTools,
+                        isGridView = isToolsGridView
+                    )
+                }
+            }
+
+            if (convertToPdfTools.isNotEmpty()) {
+                item {
+                    ToolsCategorySection(
+                        title = "Convert to PDF",
+                        icon = com.apusapp.ui.components.ApusIcons.CategoryConvertTo,
+                        tools = convertToPdfTools,
                         isGridView = isToolsGridView
                     )
                 }
@@ -4844,8 +4888,8 @@ fun ToolsContent(
             if (securityTools.isNotEmpty()) {
                 item {
                     ToolsCategorySection(
-                        title = languageViewModel.getString("tools_cat_security"),
-                        icon = Icons.Outlined.Security,
+                        title = "PDF Security",
+                        icon = com.apusapp.ui.components.ApusIcons.CategorySecurity,
                         tools = securityTools,
                         isGridView = isToolsGridView
                     )
@@ -4862,47 +4906,271 @@ fun ToolsCategorySection(
     tools: List<UtilityToolItem>,
     isGridView: Boolean = false
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val toolGridColumns = when {
+        screenWidthDp >= 840 -> 4
+        screenWidthDp >= 600 -> 3
+        else -> 2
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(horizontal = 2.dp)
+            modifier = Modifier.padding(horizontal = 4.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(20.dp)
             )
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
                 fontWeight = FontWeight.Bold,
             )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (isGridView) {
-                for (row in tools.chunked(2)) {
+                for (row in tools.chunked(toolGridColumns)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(androidx.compose.foundation.layout.IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         for (tool in row) {
                             ToolsGridCard(
                                 tool = tool,
-                                modifier = if (row.size == 1) Modifier.fillMaxWidth() else Modifier.weight(1f),
-                                isFullWidth = (row.size == 1)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                                isFullWidth = false
                             )
+                        }
+                        repeat(toolGridColumns - row.size) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
             } else {
-                for (tool in tools) {
-                    ToolsGridCard(
-                        tool = tool,
-                        modifier = Modifier.fillMaxWidth(),
-                        isFullWidth = true
+                ToolsGroupedListCard(tools = tools)
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberToolGradientColors(toolId: String): Pair<Color, Color> {
+    val primary = MaterialTheme.colorScheme.primary
+    return remember(toolId, primary) {
+        when (toolId) {
+            "scan_pdf" -> Color(0xFFFF6B4A) to Color(0xFFE11D48)
+            "merge_pdf" -> Color(0xFF6366F1) to Color(0xFF4338CA)
+            "compress_pdf" -> Color(0xFF14B8A6) to Color(0xFF0F766E)
+            "split_pdf" -> Color(0xFF38BDF8) to Color(0xFF0284C7)
+            "rotate_pdf" -> Color(0xFF60A5FA) to Color(0xFF2563EB)
+            "delete_pages" -> Color(0xFFFB7185) to Color(0xFFDC2626)
+            "image_to_pdf" -> Color(0xFF34D399) to Color(0xFF059669)
+            "pdf_to_images" -> Color(0xFFFBBF24) to Color(0xFFD97706)
+            "pdf_to_word", "word_to_pdf" -> Color(0xFF3B82F6) to Color(0xFF1D4ED8)
+            "excel_to_pdf" -> Color(0xFF22C55E) to Color(0xFF15803D)
+            "ppt_to_pdf" -> Color(0xFFFB923C) to Color(0xFFEA580C)
+            "pdf_to_text" -> Color(0xFF0EA5E9) to Color(0xFF0369A1)
+            "protect_pdf" -> Color(0xFFA78BFA) to Color(0xFF7C3AED)
+            "unlock_pdf" -> Color(0xFFF472B6) to Color(0xFFDB2777)
+            else -> primary to primary
+        }
+    }
+}
+
+@Composable
+private fun ToolHeroSpotlightCard(
+    tool: UtilityToolItem,
+    modifier: Modifier = Modifier
+) {
+    val (gradStart, gradEnd) = rememberToolGradientColors(tool.id)
+    TactileCard(
+        onClick = { tool.onClick() },
+        modifier = modifier,
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        border = null
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    androidx.compose.ui.graphics.Brush.linearGradient(
+                        colors = listOf(gradStart, gradEnd)
+                    )
+                )
+        ) {
+            // Decorative translucent circles for depth
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 22.dp, y = (-22).dp)
+                    .size(92.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.14f))
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 12.dp, y = 26.dp)
+                    .size(60.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.08f))
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.White.copy(alpha = 0.22f),
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = tool.icon,
+                                contentDescription = tool.title,
+                                tint = Color.White,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.20f),
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Column {
+                    Text(
+                        text = tool.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = tool.description,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        ),
+                        color = Color.White.copy(alpha = 0.86f),
+                        minLines = 2,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolsGroupedListCard(tools: List<UtilityToolItem>) {
+    val isDark = MaterialTheme.colorScheme.surface.red < 0.3f
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = if (isDark) MaterialTheme.colorScheme.surfaceContainer else Color.White,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = androidx.compose.foundation.BorderStroke(
+            0.75.dp,
+            if (isDark) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            else Color(0xFFE8ECF2)
+        )
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            tools.forEachIndexed { index, tool ->
+                val (gradStart, gradEnd) = rememberToolGradientColors(tool.id)
+                val iconBrush = remember(gradStart, gradEnd) {
+                    androidx.compose.ui.graphics.Brush.linearGradient(colors = listOf(gradStart, gradEnd))
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
+                            tool.onClick()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(iconBrush),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = tool.icon,
+                            contentDescription = tool.title,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = tool.title,
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(1.dp))
+                        Text(
+                            text = tool.description,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                if (index < tools.lastIndex) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 68.dp, end = 14.dp),
+                        thickness = 0.6.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                     )
                 }
             }
@@ -4912,41 +5180,52 @@ fun ToolsCategorySection(
 
 @Composable
 fun ToolsGridCard(tool: UtilityToolItem, modifier: Modifier = Modifier, isFullWidth: Boolean = false) {
+    val isDark = MaterialTheme.colorScheme.surface.red < 0.3f
+    val (gradStart, gradEnd) = rememberToolGradientColors(tool.id)
+    val iconBrush = remember(gradStart, gradEnd) {
+        androidx.compose.ui.graphics.Brush.linearGradient(colors = listOf(gradStart, gradEnd))
+    }
+
     TactileCard(
         onClick = { tool.onClick() },
         modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        border = androidx.compose.foundation.BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isDark) MaterialTheme.colorScheme.surfaceContainer else Color.White
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 2.dp),
+        border = androidx.compose.foundation.BorderStroke(
+            0.6.dp,
+            if (isDark) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            else Color(0xFFE5E9F0)
+        ),
     ) {
         if (isFullWidth) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                    border = androidx.compose.foundation.BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)),
-                    modifier = Modifier.size(44.dp),
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(iconBrush),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = tool.icon,
-                            contentDescription = tool.title,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
+                    Icon(
+                        imageVector = tool.icon,
+                        contentDescription = tool.title,
+                        tint = Color.White,
+                        modifier = Modifier.size(23.dp),
+                    )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = tool.title,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -4954,58 +5233,102 @@ fun ToolsGridCard(tool: UtilityToolItem, modifier: Modifier = Modifier, isFullWi
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = tool.description,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.Start,
-            ) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                    border = androidx.compose.foundation.BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)),
-                    modifier = Modifier.size(44.dp),
+                    shape = CircleShape,
+                    color = gradStart.copy(alpha = if (isDark) 0.18f else 0.10f),
+                    modifier = Modifier.size(28.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = tool.icon,
-                            contentDescription = tool.title,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp),
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = gradStart,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = tool.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            }
+        } else {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Subtle corner radial tint glow
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 18.dp, y = (-18).dp)
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(gradStart.copy(alpha = if (isDark) 0.10f else 0.065f))
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = tool.description,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.Start,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(iconBrush),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = tool.icon,
+                                contentDescription = tool.title,
+                                tint = Color.White,
+                                modifier = Modifier.size(23.dp),
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = gradStart.copy(alpha = if (isDark) 0.18f else 0.10f),
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = gradStart,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Column {
+                        Text(
+                            text = tool.title,
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = tool.description,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            minLines = 2,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }
@@ -5019,6 +5342,7 @@ fun SettingsContent(
     themeViewModel: ThemeViewModel,
     languageViewModel: LanguageViewModel,
     onOpenLanguageScreen: () -> Unit = {},
+    onOpenSaveLocationScreen: () -> Unit = {},
     onOpenPrivacyScreen: () -> Unit = {},
     onOpenAboutScreen: () -> Unit = {},
     onOpenAppLockVerify: () -> Unit = {},
@@ -5091,7 +5415,6 @@ fun SettingsContent(
     }
 
 
-    var showSaveLocationDialog by remember { mutableStateOf(false) }
     var showPinSetupDialog by remember { mutableStateOf(false) }
     var showContactDevDialog by remember { mutableStateOf(false) }
     var showBugReportDialog by remember { mutableStateOf(false) }
@@ -5113,17 +5436,6 @@ fun SettingsContent(
         )
     }
 
-    if (showSaveLocationDialog) {
-        com.apusapp.ui.components.SaveLocationSelectionDialog(
-            currentLocation = currentSaveLoc,
-            languageViewModel = languageViewModel,
-            onLocationSelected = {
-                showSaveLocationDialog = false
-            },
-            onDismiss = { showSaveLocationDialog = false }
-        )
-    }
-
     if (showPinSetupDialog) {
         com.apusapp.ui.components.PinSetupDialog(
             languageViewModel = languageViewModel,
@@ -5141,314 +5453,279 @@ fun SettingsContent(
         )
     }
 
+    val isDark = MaterialTheme.colorScheme.surface.red < 0.3f
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // Header
-        Row(
+        Text(
+            text = languageViewModel.getString("settings_title"),
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.ExtraBold,
+            modifier = Modifier.padding(horizontal = 2.dp),
+        )
+
+        // Top Brand Showcase Card
+        TactileCard(
+            onClick = onOpenAboutScreen,
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+            elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 2.dp),
+            border = null
         ) {
-            Text(
-                text = languageViewModel.getString("settings_title"),
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.ExtraBold,
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        androidx.compose.ui.graphics.Brush.linearGradient(
+                            colors = listOf(Color(0xFFFF6B4A), Color(0xFFE11D48))
+                        )
+                    )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 24.dp, y = (-24).dp)
+                        .size(110.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.13f))
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset(x = 12.dp, y = 32.dp)
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.08f))
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(13.dp),
+                        color = Color.White,
+                        border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.65f)),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.apus_icon_clean),
+                            contentDescription = "Apus Logo",
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(5.dp),
+                            contentScale = ContentScale.Fit
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Apus Document Studio",
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.5.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "100% Offline • Private & Ad-Free",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                            color = Color.White.copy(alpha = 0.88f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.22f),
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         // App Settings Group
         SettingsGroupCard(title = languageViewModel.getString("settings_app")) {
-            var showThemeDialog by remember { mutableStateOf(false) }
-            val currentThemeLabel = when (themeMode) {
-                ThemeMode.LIGHT -> "Light"
-                ThemeMode.DARK -> "Dark"
-                else -> "System Theme"
-            }
+            val effectiveThemeMode = if (themeMode == ThemeMode.SCHEDULED) ThemeMode.SYSTEM else themeMode
+            val themeOptions = listOf(
+                Triple(ThemeMode.SYSTEM, "System", Icons.Outlined.BrightnessAuto),
+                Triple(ThemeMode.LIGHT, "Light", Icons.Outlined.LightMode),
+                Triple(ThemeMode.DARK, "Dark", Icons.Outlined.DarkMode),
+            )
 
-            Row(
+            // Appearance & Inline Theme Segmented Selector
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable {
-                        com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
-                        showThemeDialog = true
-                    }
-                    .padding(vertical = 4.dp, horizontal = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Outlined.DarkMode,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                    Column {
+                    SettingsGradientBadge(
+                        icon = Icons.Outlined.DarkMode,
+                        gradStart = Color(0xFF6366F1),
+                        gradEnd = Color(0xFF4338CA)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Theme",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "Appearance",
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = currentThemeLabel,
-                            style = MaterialTheme.typography.labelSmall,
+                            text = when (effectiveThemeMode) {
+                                ThemeMode.LIGHT -> "Light mode"
+                                ThemeMode.DARK -> "Dark mode"
+                                else -> "System Default Theme"
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            if (showThemeDialog) {
-                val themeOptions = listOf(
-                    ThemeMode.SYSTEM to "System Theme",
-                    ThemeMode.LIGHT to "Light",
-                    ThemeMode.DARK to "Dark",
-                )
-                AlertDialog(
-                    onDismissRequest = { showThemeDialog = false },
-                    title = {
-                        Text(
-                            text = "Theme",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            themeOptions.forEach { (mode, label) ->
-                                val isSelected = themeMode == mode || (mode == ThemeMode.SYSTEM && themeMode == ThemeMode.SCHEDULED)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isDark) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f) else Color(0xFFF3F5F8),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        themeOptions.forEach { (mode, label, icon) ->
+                            val selected = effectiveThemeMode == mode
+                            Surface(
+                                onClick = {
+                                    com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
+                                    themeViewModel.setThemeMode(mode)
+                                },
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (selected) {
+                                    if (isDark) MaterialTheme.colorScheme.primary else Color.White
+                                } else Color.Transparent,
+                                shadowElevation = if (selected && !isDark) 1.dp else 0.dp,
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
-                                            themeViewModel.setThemeMode(mode)
-                                            showThemeDialog = false
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    RadioButton(
-                                        selected = isSelected,
-                                        onClick = {
-                                            com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
-                                            themeViewModel.setThemeMode(mode)
-                                            showThemeDialog = false
-                                        }
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = if (selected) {
+                                            if (isDark) Color.White else MaterialTheme.colorScheme.primary
+                                        } else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
                                     )
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = label,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) {
+                                            if (isDark) Color.White else MaterialTheme.colorScheme.onBackground
+                                        } else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
                         }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { showThemeDialog = false }) {
-                            Text("Cancel")
-                        }
-                    }
-                )
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable {
-                        val isEnabled = !isHapticEnabled
-                        com.apusapp.utils.HapticManager.setHapticEnabled(context, isEnabled)
-                        com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
-                    }
-                    .padding(vertical = 4.dp, horizontal = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Outlined.Vibration, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        }
-                    }
-                    Column {
-                        Text(
-                            text = languageViewModel.getString("settings_haptic"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = languageViewModel.getString("settings_haptic_sub"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
-                Switch(
-                    checked = isHapticEnabled,
-                    onCheckedChange = { isEnabled ->
-                        com.apusapp.utils.HapticManager.setHapticEnabled(context, isEnabled)
-                        com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
-                    },
-                )
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            SettingsInsetDivider()
+
+            SettingsSwitchRowItem(
+                icon = Icons.Outlined.Vibration,
+                label = languageViewModel.getString("settings_haptic"),
+                subtitle = languageViewModel.getString("settings_haptic_sub"),
+                checked = isHapticEnabled,
+                gradStart = Color(0xFF14B8A6),
+                gradEnd = Color(0xFF0D9488),
+                onCheckedChange = { isEnabled ->
+                    com.apusapp.utils.HapticManager.setHapticEnabled(context, isEnabled)
+                    com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
+                }
+            )
+
+            SettingsInsetDivider()
 
             SettingsRowItem(
                 icon = Icons.Outlined.Language,
                 label = languageViewModel.getString("settings_language"),
                 subtitle = "${currentLanguage.nativeName} (${currentLanguage.englishName})",
+                gradStart = Color(0xFF3B82F6),
+                gradEnd = Color(0xFF1D4ED8),
                 onClick = onOpenLanguageScreen,
             )
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            SettingsInsetDivider()
 
             SettingsRowItem(
-                icon = Icons.Outlined.HistoryToggleOff,
+                icon = com.apusapp.ui.components.ApusIcons.ClearRecent,
                 label = languageViewModel.getString("settings_clear_recent"),
                 subtitle = languageViewModel.getString("settings_clear_recent_sub"),
+                gradStart = Color(0xFFF59E0B),
+                gradEnd = Color(0xFFD97706),
                 onClick = { showClearRecentConfirm = true },
             )
         }
 
         // Scanner & Camera Settings Group
         SettingsGroupCard(title = languageViewModel.getString("settings_scanner_camera")) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable {
-                        com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
-                        com.apusapp.utils.ScannerSettingsManager.setShutterSoundEnabled(context, !isShutterSoundEnabled)
-                    }
-                    .padding(vertical = 4.dp, horizontal = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.AutoMirrored.Outlined.VolumeUp, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        }
-                    }
-                    Column {
-                        Text(
-                            text = languageViewModel.getString("settings_shutter_sound"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = languageViewModel.getString("settings_shutter_sound_sub"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+            SettingsSwitchRowItem(
+                icon = Icons.AutoMirrored.Outlined.VolumeUp,
+                label = languageViewModel.getString("settings_shutter_sound"),
+                subtitle = languageViewModel.getString("settings_shutter_sound_sub"),
+                checked = isShutterSoundEnabled,
+                gradStart = Color(0xFF38BDF8),
+                gradEnd = Color(0xFF0284C7),
+                onCheckedChange = { isEnabled ->
+                    com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
+                    com.apusapp.utils.ScannerSettingsManager.setShutterSoundEnabled(context, isEnabled)
                 }
-                Switch(
-                    checked = isShutterSoundEnabled,
-                    onCheckedChange = { isEnabled ->
-                        com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
-                        com.apusapp.utils.ScannerSettingsManager.setShutterSoundEnabled(context, isEnabled)
-                    },
-                )
-            }
+            )
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            SettingsInsetDivider()
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable {
-                        com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
-                        com.apusapp.utils.ScannerSettingsManager.setAutoEdgeDetection(context, !isAutoEdgeDetectionEnabled)
-                    }
-                    .padding(vertical = 4.dp, horizontal = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Outlined.Crop, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        }
-                    }
-                    Column {
-                        Text(
-                            text = languageViewModel.getString("settings_auto_edge"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = languageViewModel.getString("settings_auto_edge_sub"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+            SettingsSwitchRowItem(
+                icon = Icons.Outlined.Crop,
+                label = languageViewModel.getString("settings_auto_edge"),
+                subtitle = languageViewModel.getString("settings_auto_edge_sub"),
+                checked = isAutoEdgeDetectionEnabled,
+                gradStart = Color(0xFF34D399),
+                gradEnd = Color(0xFF059669),
+                onCheckedChange = { isEnabled ->
+                    com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
+                    com.apusapp.utils.ScannerSettingsManager.setAutoEdgeDetection(context, isEnabled)
                 }
-                Switch(
-                    checked = isAutoEdgeDetectionEnabled,
-                    onCheckedChange = { isEnabled ->
-                        com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
-                        com.apusapp.utils.ScannerSettingsManager.setAutoEdgeDetection(context, isEnabled)
-                    },
-                )
-            }
+            )
         }
 
         // Storage Group
@@ -5457,19 +5734,26 @@ fun SettingsContent(
                 icon = Icons.Outlined.FolderSpecial,
                 label = languageViewModel.getString("settings_save_location"),
                 subtitle = currentSaveLocationName,
-                onClick = { showSaveLocationDialog = true },
+                gradStart = Color(0xFFFB923C),
+                gradEnd = Color(0xFFEA580C),
+                onClick = onOpenSaveLocationScreen,
             )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+            SettingsInsetDivider()
+
             SettingsRowItem(
                 icon = Icons.Outlined.Print,
-                label = "Print Document",
+                label = "Print",
                 subtitle = "Print wirelessly to any Wi-Fi printer",
+                gradStart = Color(0xFF6366F1),
+                gradEnd = Color(0xFF4338CA),
                 onClick = onPrintDocument,
             )
         }
 
         // Privacy & Security Group
         SettingsGroupCard(title = languageViewModel.getString("settings_privacy")) {
+            val isLockActive = lockType != com.apusapp.utils.AppLockType.NONE
             val lockSubtitle = when (lockType) {
                 com.apusapp.utils.AppLockType.NONE -> languageViewModel.getString("lock_type_none")
                 com.apusapp.utils.AppLockType.PIN_4 -> languageViewModel.getString("lock_type_pin_4")
@@ -5480,76 +5764,43 @@ fun SettingsContent(
             }
 
             SettingsRowItem(
-                icon = Icons.Outlined.Security,
+                icon = com.apusapp.ui.components.ApusIcons.CategorySecurity,
                 label = languageViewModel.getString("settings_app_lock"),
                 subtitle = lockSubtitle,
+                gradStart = Color(0xFFA78BFA),
+                gradEnd = Color(0xFF7C3AED),
                 onClick = {
-                    if (lockType != com.apusapp.utils.AppLockType.NONE) {
+                    if (isLockActive) {
                         onOpenAppLockVerify()
                     } else {
                         onOpenAppLockSettings()
                     }
                 },
             )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable {
-                        val isEnabled = !isPrivacyShieldEnabled
-                        com.apusapp.utils.AppLockManager.setPrivacyShieldEnabled(activity, isEnabled)
-                        com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
-                    }
-                    .padding(vertical = 4.dp, horizontal = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Outlined.VisibilityOff,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                    Column {
-                        Text(
-                            text = "Anti-Peep Privacy Shield",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Hides preview in app switcher & blocks captures",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+
+            SettingsInsetDivider()
+
+            SettingsSwitchRowItem(
+                icon = Icons.Outlined.VisibilityOff,
+                label = "Anti-Peep Privacy Shield",
+                subtitle = "Hides preview in app switcher & blocks captures",
+                checked = isPrivacyShieldEnabled,
+                gradStart = Color(0xFFFB7185),
+                gradEnd = Color(0xFFE11D48),
+                onCheckedChange = { isEnabled ->
+                    com.apusapp.utils.AppLockManager.setPrivacyShieldEnabled(activity, isEnabled)
+                    com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
                 }
-                Switch(
-                    checked = isPrivacyShieldEnabled,
-                    onCheckedChange = { isEnabled ->
-                        com.apusapp.utils.AppLockManager.setPrivacyShieldEnabled(activity, isEnabled)
-                        com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
-                    },
-                )
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            )
+
+            SettingsInsetDivider()
+
             SettingsRowItem(
                 icon = Icons.Outlined.PrivacyTip,
                 label = languageViewModel.getString("settings_privacy_terms"),
                 subtitle = languageViewModel.getString("settings_privacy_terms_sub"),
+                gradStart = Color(0xFF2DD4BF),
+                gradEnd = Color(0xFF0F766E),
                 onClick = onOpenPrivacyScreen,
             )
         }
@@ -5560,13 +5811,19 @@ fun SettingsContent(
                 icon = Icons.Outlined.Info,
                 label = languageViewModel.getString("settings_about"),
                 subtitle = "Apus v$versionName (Build $versionCode)",
+                gradStart = Color(0xFFFF6B4A),
+                gradEnd = Color(0xFFE11D48),
                 onClick = onOpenAboutScreen,
             )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+            SettingsInsetDivider()
+
             SettingsRowItem(
                 icon = Icons.Outlined.Share,
                 label = languageViewModel.getString("settings_share_app"),
                 subtitle = languageViewModel.getString("settings_share_app_sub"),
+                gradStart = Color(0xFF22C55E),
+                gradEnd = Color(0xFF15803D),
                 onClick = {
                     val sendIntent = Intent().apply {
                         action = Intent.ACTION_SEND
@@ -5580,18 +5837,26 @@ fun SettingsContent(
                     context.startActivity(shareIntent)
                 },
             )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+            SettingsInsetDivider()
+
             SettingsRowItem(
                 icon = Icons.Outlined.Email,
                 label = languageViewModel.getString("settings_contact_dev"),
                 subtitle = languageViewModel.getString("settings_contact_dev_sub"),
+                gradStart = Color(0xFF60A5FA),
+                gradEnd = Color(0xFF2563EB),
                 onClick = { showContactDevDialog = true },
             )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+            SettingsInsetDivider()
+
             SettingsRowItem(
                 icon = Icons.Outlined.BugReport,
                 label = languageViewModel.getString("settings_bug_report"),
                 subtitle = languageViewModel.getString("settings_bug_report_sub"),
+                gradStart = Color(0xFFF472B6),
+                gradEnd = Color(0xFFDB2777),
                 onClick = { showBugReportDialog = true },
             )
         }
@@ -5599,25 +5864,64 @@ fun SettingsContent(
 }
 
 @Composable
+private fun SettingsGradientBadge(
+    icon: ImageVector,
+    gradStart: Color,
+    gradEnd: Color
+) {
+    val brush = remember(gradStart, gradEnd) {
+        androidx.compose.ui.graphics.Brush.linearGradient(colors = listOf(gradStart, gradEnd))
+    }
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(brush),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+private fun SettingsInsetDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 64.dp, end = 14.dp),
+        thickness = 0.6.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+    )
+}
+
+@Composable
 fun SettingsGroupCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val isDark = MaterialTheme.colorScheme.surface.red < 0.3f
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleSmall,
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp),
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
             modifier = Modifier.padding(start = 4.dp)
         )
-        Card(
+        Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-            border = androidx.compose.foundation.BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            color = if (isDark) MaterialTheme.colorScheme.surfaceContainer else Color.White,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            border = androidx.compose.foundation.BorderStroke(
+                0.75.dp,
+                if (isDark) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                else Color(0xFFE8ECF2)
+            ),
         ) {
             Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
                 content = content,
             )
         }
@@ -5629,37 +5933,96 @@ fun SettingsRowItem(
     icon: ImageVector,
     label: String,
     subtitle: String? = null,
-    iconTint: Color = MaterialTheme.colorScheme.primary,
-    iconBgColor: Color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+    gradStart: Color = MaterialTheme.colorScheme.primary,
+    gradEnd: Color = MaterialTheme.colorScheme.primary,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .bounceClick { onClick() },
+            .clickable {
+                com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
+                onClick()
+            }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = iconBgColor,
-            modifier = Modifier.size(38.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
-            }
-        }
+        SettingsGradientBadge(icon = icon, gradStart = gradStart, gradEnd = gradEnd)
         Column(modifier = Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             if (subtitle != null) {
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
         Icon(
             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
             modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+private fun SettingsSwitchRowItem(
+    icon: ImageVector,
+    label: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    gradStart: Color,
+    gradEnd: Color,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SettingsGradientBadge(icon = icon, gradStart = gradStart, gradEnd = gradEnd)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle != null) {
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedTrackColor = gradStart),
+            modifier = Modifier.graphicsLayer {
+                scaleX = 0.86f
+                scaleY = 0.86f
+            }
         )
     }
 }
