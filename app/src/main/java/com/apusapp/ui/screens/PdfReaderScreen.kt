@@ -7,6 +7,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -16,6 +19,7 @@ import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -46,9 +50,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.CallMerge
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.Redo
@@ -65,12 +71,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -82,6 +95,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -113,7 +127,6 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.text.format.Formatter
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.KeyboardActions
@@ -474,6 +487,48 @@ fun PdfReaderScreen(
     var isBookMode by remember { mutableStateOf(false) }
     var bookCurrentPage by remember { mutableIntStateOf(0) }
     var isHorizontalScroll by remember { mutableStateOf(readerPrefs.getBoolean("horizontal_scroll", false)) }
+    var isScrubbing by remember(activeFile.path) { mutableStateOf(false) }
+    var isBookPageTurning by remember(activeFile.path) { mutableStateOf(false) }
+    var lastTrackedBookPage by remember(activeFile.path) { mutableIntStateOf(-1) }
+    LaunchedEffect(isBookMode, bookCurrentPage) {
+        if (isBookMode) {
+            if (lastTrackedBookPage != -1 && lastTrackedBookPage != bookCurrentPage) {
+                isBookPageTurning = true
+                delay(16)
+                isBookPageTurning = false
+            }
+            lastTrackedBookPage = bookCurrentPage
+        } else {
+            lastTrackedBookPage = -1
+            isBookPageTurning = false
+        }
+    }
+    var showScrollMotionHud by remember(activeFile.path) { mutableStateOf(false) }
+    val isPageInMotion = isScrubbing || listState.isScrollInProgress || horizontalListState.isScrollInProgress || isBookPageTurning
+    LaunchedEffect(isPageInMotion) {
+        if (isPageInMotion) {
+            showScrollMotionHud = true
+        } else if (showScrollMotionHud) {
+            delay(1500)
+            showScrollMotionHud = false
+        }
+    }
+    var hideControlsForMotion by remember(activeFile.path) { mutableStateOf(false) }
+    LaunchedEffect(isPageInMotion, showMenu, isDrawMode) {
+        if (showMenu || isDrawMode) {
+            hideControlsForMotion = false
+        } else if (isPageInMotion) {
+            hideControlsForMotion = true
+        } else if (hideControlsForMotion) {
+            delay(380)
+            hideControlsForMotion = false
+        }
+    }
+    LaunchedEffect(isBookMode, isHorizontalScroll, isDrawMode, scale) {
+        if (isBookMode || isHorizontalScroll || isDrawMode || scale > 1.05f) {
+            isScrubbing = false
+        }
+    }
     var showThumbnailsSidebar by remember { mutableStateOf(false) }
     var showWatermarkDialog by remember { mutableStateOf(false) }
     var watermarkInput by remember { mutableStateOf("CONFIDENTIAL") }
@@ -986,656 +1041,22 @@ fun PdfReaderScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showControls || isSearchActive || isDrawMode || showThumbnailsSidebar,
-                enter = fadeIn() + slideInVertically { -it },
-                exit = fadeOut() + slideOutVertically { -it }
-            ) {
-            TopAppBar(
-                title = {
-                    if (isSearchActive) {
-                        TextField(
-                            value = searchQuery,
-                            onValueChange = {
-                                searchQuery = it
-                                currentSearchIndex = 0
-                            },
-                            placeholder = {
-                                Text(
-                                    "Find in file...",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = TextFieldDefaults.colors(
-                                focusedContainerColor = Color.Transparent,
-                                unfocusedContainerColor = Color.Transparent,
-                                focusedIndicatorColor = Color.Transparent,
-                                unfocusedIndicatorColor = Color.Transparent,
-                            ),
-                            singleLine = true,
-                            trailingIcon = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (isSearching) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    } else if (searchQuery.isNotBlank()) {
-                                        val counterText = if (searchDetailedMatches.isNotEmpty()) {
-                                            "${currentSearchIndex + 1}/${searchDetailedMatches.size}"
-                                        } else {
-                                            "0 matches"
-                                        }
-                                        Text(
-                                            text = counterText,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (searchDetailedMatches.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.padding(end = 4.dp)
-                                        )
-                                        IconButton(
-                                            onClick = {
-                                                searchQuery = ""
-                                                searchDetailedMatches = emptyList()
-                                                currentSearchIndex = 0
-                                            },
-                                            modifier = Modifier.size(28.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Clear,
-                                                contentDescription = "Clear search",
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        )
-                    } else {
-                        Column {
-                            Text(
-                                text = activeFile.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (pageCount > 0) {
-                                Text(
-                                    text = "$pageCount ${if (pageCount == 1) "Page" else "Pages"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                },
-                navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            if (isSearchActive) {
-                                isSearchActive = false
-                                searchQuery = ""
-                                searchDetailedMatches = emptyList()
-                                currentSearchIndex = 0
-                            } else {
-                                handleBack()
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = if (isSearchActive) "Close Search" else "Back"
-                        )
-                    }
-                },
-                actions = {
-                    if (isSearchActive) {
-                        // Previous Match Button
-                        IconButton(
-                            onClick = {
-                                if (searchDetailedMatches.isNotEmpty()) {
-                                    currentSearchIndex = if (currentSearchIndex > 0) currentSearchIndex - 1 else searchDetailedMatches.size - 1
-                                    val match = searchDetailedMatches[currentSearchIndex]
-                                    when {
-                                        isBookMode -> bookCurrentPage = match.pageIndex
-                                        isHorizontalScroll -> scope.launch { horizontalListState.animateScrollToItem(match.pageIndex) }
-                                        else -> scope.launch { listState.animateScrollToItem(match.pageIndex) }
-                                    }
-                                }
-                            },
-                            enabled = searchDetailedMatches.isNotEmpty()
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.KeyboardArrowUp,
-                                contentDescription = "Previous Match"
-                            )
-                        }
-                        // Next Match Button
-                        IconButton(
-                            onClick = {
-                                if (searchDetailedMatches.isNotEmpty()) {
-                                    currentSearchIndex = (currentSearchIndex + 1) % searchDetailedMatches.size
-                                    val match = searchDetailedMatches[currentSearchIndex]
-                                    when {
-                                        isBookMode -> bookCurrentPage = match.pageIndex
-                                        isHorizontalScroll -> scope.launch { horizontalListState.animateScrollToItem(match.pageIndex) }
-                                        else -> scope.launch { listState.animateScrollToItem(match.pageIndex) }
-                                    }
-                                }
-                            },
-                            enabled = searchDetailedMatches.isNotEmpty()
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.KeyboardArrowDown,
-                                contentDescription = "Next Match"
-                            )
-                        }
-                        // Close Search Button
-                        IconButton(
-                            onClick = {
-                                isSearchActive = false
-                                searchQuery = ""
-                                searchDetailedMatches = emptyList()
-                                currentSearchIndex = 0
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Exit Search"
-                            )
-                        }
-                    } else {
-                        // Search Button in Top Bar
-                        IconButton(onClick = { isSearchActive = true }) {
-                            Icon(
-                                imageVector = Icons.Outlined.Search,
-                                contentDescription = "Search Document",
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+    val useDarkChrome = MaterialTheme.colorScheme.surface.luminance() < 0.5f || isNightMode
+    val canvasBg = if (useDarkChrome) Color.Black else Color(0xFFF4F5F9)
+    val pillContainerColor = if (useDarkChrome) Color(0xFF242529).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.97f)
+    val pillContentColor = if (useDarkChrome) Color(0xFFF3F4F6) else Color(0xFF1F2329)
+    val pillSecondaryColor = if (useDarkChrome) Color(0xFF9CA3AF) else Color(0xFF6B7280)
+    val pillBorderColor = if (useDarkChrome) Color.White.copy(alpha = 0.10f) else Color(0xFFE5E7EB)
+    val headerTitleColor = if (useDarkChrome) Color.White else Color(0xFF111827)
+    val statusTopInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-                        // Bookmark Button in Top Bar
-                        val currentActivePage = if (isBookMode) bookCurrentPage else listState.firstVisibleItemIndex
-                        val isBookmarked = currentActivePage in bookmarkedPages
-                        IconButton(onClick = { toggleBookmark(currentActivePage) }) {
-                            Icon(
-                                imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                                contentDescription = "Bookmark Page",
-                                tint = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-
-                        // Freehand Pen & Highlighter Toggle Button
-                        IconButton(
-                            onClick = {
-                                HapticManager.light()
-                                isDrawMode = !isDrawMode
-                                if (isDrawMode) {
-                                    Toast.makeText(context, "Draw Mode ON: Drag to draw notes or highlight text", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = if (isDrawMode) Icons.Default.Edit else Icons.Outlined.Edit,
-                                contentDescription = "Annotate PDF",
-                                tint = if (isDrawMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-
-                        // 1. Screen Rotation Button (Left side of More Menu button)
-                        IconButton(
-                            onClick = {
-                                HapticManager.light()
-                                activity?.let { act ->
-                                    act.requestedOrientation = if (isLandscape) {
-                                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                                    } else {
-                                        ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                                    }
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = if (isLandscape) Icons.Outlined.ScreenLockPortrait else Icons.Outlined.ScreenRotation,
-                                contentDescription = if (isLandscape) "Switch to Portrait" else "Switch to Landscape",
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-
-                        // 2. Three-vertical-dots More menu button (Right side)
-                        Box {
-                            IconButton(onClick = { showMenu = true }) {
-                                Icon(
-                                    imageVector = Icons.Default.MoreVert,
-                                    contentDescription = "More Options",
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-
-                            val menuScrollState = rememberScrollState()
-                            DropdownMenu(
-                                expanded = showMenu,
-                                onDismissRequest = { showMenu = false },
-                                scrollState = menuScrollState,
-                                modifier = Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.7f).dp)
-                            ) {
-                                // 1. File info
-                                DropdownMenuItem(
-                                    text = { Text("File info", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Info,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        showFileInfoDialog = true
-                                    }
-                                )
-
-                                // 2. Rename
-                                DropdownMenuItem(
-                                    text = { Text("Rename", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.EditNote,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        showRenameDialog = true
-                                    }
-                                )
-
-                                // 3. Share
-                                DropdownMenuItem(
-                                    text = { Text("Share", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Share,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        sharePdfFile(context, activeFile)
-                                    }
-                                )
-
-                                // 4. Find in file
-                                DropdownMenuItem(
-                                    text = { Text("Find in file", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Search,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        isSearchActive = true
-                                    }
-                                )
-
-                                // 5. Open with
-                                DropdownMenuItem(
-                                    text = { Text("Open with", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        openWith(context, activeFile)
-                                    }
-                                )
-
-                                // 6. Save
-                                DropdownMenuItem(
-                                    text = { Text("Save", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Save,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        pendingSaveAnnotationMode = false
-                                        showApusSaveDialogInReader = true
-                                    }
-                                )
-
-                                // 7. Save as
-                                DropdownMenuItem(
-                                    text = { Text("Save as", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.SaveAs,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        val defaultCopyName = com.apusapp.utils.FileNamingManager.getDefaultFileName()
-                                        saveAsLauncher.launch(defaultCopyName)
-                                    }
-                                )
-
-                                // 8. Print
-                                DropdownMenuItem(
-                                    text = { Text("Print", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Print,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        printPdf(context, activeFile)
-                                    }
-                                )
-
-                                // 9. Go to page
-                                DropdownMenuItem(
-                                    text = { Text("Go To Page", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.TurnRight,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        showJumpToPageDialog = true
-                                    }
-                                )
-
-                                // 10. Delete
-                                DropdownMenuItem(
-                                    text = { Text("Delete", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = com.apusapp.ui.components.ApusIcons.Delete,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        showDeleteDialog = true
-                                    }
-                                )
-
-                                // 11. Save as images
-                                DropdownMenuItem(
-                                    text = { Text("Save as Images", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Image,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        showSaveAsImagesDialog = true
-                                    }
-                                )
-
-                                // 12. Add Password / Remove Password
-                                if (onOpenPageTools != null) {
-                                    if (isFileEncrypted || activeFile != file) {
-                                        DropdownMenuItem(
-                                            text = { Text("Remove Password", fontWeight = FontWeight.Medium) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = com.apusapp.ui.components.ApusIcons.LockOpen,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
-                                            },
-                                            onClick = {
-                                                showMenu = false
-                                                onOpenPageTools("unlock", file)
-                                            }
-                                        )
-                                    } else {
-                                        DropdownMenuItem(
-                                            text = { Text("Add Password", fontWeight = FontWeight.Medium) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.Lock,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
-                                            },
-                                            onClick = {
-                                                showMenu = false
-                                                onOpenPageTools("protect", activeFile)
-                                            }
-                                        )
-                                    }
-                                }
-
-                                // 13. Mode
-                                DropdownMenuItem(
-                                    text = { Text(if (isBookMode) "Mode: Continuous Scroll" else "Mode: Book Flip View", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (isBookMode) Icons.Outlined.ViewStream else Icons.Outlined.AutoStories,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        isBookMode = !isBookMode
-                                        if (isBookMode) {
-                                            val curIdx = if (isHorizontalScroll) {
-                                                horizontalListState.firstVisibleItemIndex
-                                            } else {
-                                                listState.firstVisibleItemIndex
-                                            }
-                                            bookCurrentPage = curIdx.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-                                        } else {
-                                            scope.launch {
-                                                if (isHorizontalScroll) {
-                                                    horizontalListState.scrollToItem(bookCurrentPage)
-                                                } else {
-                                                    listState.scrollToItem(bookCurrentPage)
-                                                }
-                                            }
-                                        }
-                                    }
-                                )
-
-                                // 14. Scroll
-                                DropdownMenuItem(
-                                    text = { Text(if (isHorizontalScroll) "Scroll: Vertical" else "Scroll: Horizontal", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (isHorizontalScroll) Icons.Outlined.SwapVert else Icons.Outlined.SwapHoriz,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        val curIdx = when {
-                                            isBookMode -> bookCurrentPage
-                                            isHorizontalScroll -> horizontalListState.firstVisibleItemIndex
-                                            else -> listState.firstVisibleItemIndex
-                                        }.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-                                        isBookMode = false
-                                        isHorizontalScroll = !isHorizontalScroll
-                                        readerPrefs.edit().putBoolean("horizontal_scroll", isHorizontalScroll).apply()
-                                        scope.launch {
-                                            if (isHorizontalScroll) {
-                                                horizontalListState.scrollToItem(curIdx)
-                                            } else {
-                                                listState.scrollToItem(curIdx)
-                                            }
-                                        }
-                                    }
-                                )
-
-                                // 15. Rotate View
-                                DropdownMenuItem(
-                                    text = { Text("Rotate View (${(viewRotation + 90) % 360}°)", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Outlined.RotateRight,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        viewRotation = (viewRotation + 90) % 360
-                                    }
-                                )
-
-                                // 16. Edit / Sign
-                                DropdownMenuItem(
-                                    text = { Text("Edit / Sign", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Draw,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        showSignatureDialog = true
-                                    }
-                                )
-
-                                // 17. Page Tools
-                                if (onOpenPageTools != null) {
-                                    DropdownMenuItem(
-                                        text = { Text("Page Tools (Organize / Split)", fontWeight = FontWeight.Medium) },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Outlined.DashboardCustomize,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        },
-                                        onClick = {
-                                            showMenu = false
-                                            showPageToolsDialog = true
-                                        }
-                                    )
-
-                                    // 18. Compress PDF
-                                    DropdownMenuItem(
-                                        text = { Text("Compress PDF", fontWeight = FontWeight.Medium) },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Compress,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        },
-                                        onClick = {
-                                            showMenu = false
-                                            onOpenPageTools("compress", activeFile)
-                                        }
-                                    )
-                                }
-
-                                // 19. Export to Text (.txt)
-                                DropdownMenuItem(
-                                    text = { Text("Export to Text (.txt)", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Description,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        Toast.makeText(context, "Extracting text to .txt file...", Toast.LENGTH_SHORT).show()
-                                        scope.launch(Dispatchers.IO) {
-                                            val res = com.apusapp.data.PdfToTextService.extractAndSaveText(context, activeFile)
-                                            withContext(Dispatchers.Main) {
-                                                res.fold(
-                                                    onSuccess = { (file, _) ->
-                                                        Toast.makeText(context, "Text file exported: ${file.name}", Toast.LENGTH_LONG).show()
-                                                    },
-                                                    onFailure = { Toast.makeText(context, "Failed: ${it.message}", Toast.LENGTH_SHORT).show() }
-                                                )
-                                            }
-                                        }
-                                    }
-                                )
-
-                                // 20. Select & Copy Text
-                                DropdownMenuItem(
-                                    text = { Text("Select & Copy Text", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.ContentCopy,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        showTextSelectionDialog = true
-                                    }
-                                )
-
-                                // 21. Bookmarked Pages
-                                DropdownMenuItem(
-                                    text = { Text("Bookmarked Pages (${bookmarkedPages.size})", fontWeight = FontWeight.Medium) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Bookmark,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        showBookmarksDialog = true
-                                    }
-                                )
-                            }
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                )
-            )
-            }
-        }
-    ) { padding ->
-        Box(modifier = Modifier.padding(padding).fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(canvasBg)
+        ) {
             if (isLoading) {
                 var targetProgress by remember(activeFile.path) { mutableFloatStateOf(0.15f) }
                 LaunchedEffect(activeFile.path, isLoading) {
@@ -1653,7 +1074,9 @@ fun PdfReaderScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 32.dp),
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 32.dp, vertical = 64.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
@@ -1722,7 +1145,9 @@ fun PdfReaderScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(24.dp),
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 24.dp, vertical = 64.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Card(
@@ -1864,7 +1289,9 @@ fun PdfReaderScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(24.dp),
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 24.dp, vertical = 64.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Card(
@@ -1913,86 +1340,15 @@ fun PdfReaderScreen(
                     }
                 }
             } else {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    val matchingPageSet = remember(searchDetailedMatches) {
-                        searchDetailedMatches.map { it.pageIndex }.distinct()
-                    }
-                    val activeMatchPageIndex = if (searchDetailedMatches.isNotEmpty() && currentSearchIndex in searchDetailedMatches.indices) {
-                        searchDetailedMatches[currentSearchIndex].pageIndex
-                    } else -1
+                val activeMatchPageIndex = if (searchDetailedMatches.isNotEmpty() && currentSearchIndex in searchDetailedMatches.indices) {
+                    searchDetailedMatches[currentSearchIndex].pageIndex
+                } else -1
 
-                    // Search Results Indicator Bar
-                    if (isSearchActive && searchDetailedMatches.isNotEmpty()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f),
-                            tonalElevation = 2.dp
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                matchingPageSet.forEach { pIdx ->
-                                    val isCurrentPageMatch = pIdx == activeMatchPageIndex
-                                    AssistChip(
-                                        onClick = { 
-                                            val firstMatchOnPageIdx = searchDetailedMatches.indexOfFirst { it.pageIndex == pIdx }
-                                            if (firstMatchOnPageIdx >= 0) {
-                                                currentSearchIndex = firstMatchOnPageIdx
-                                            }
-                                            when {
-                                                isBookMode -> bookCurrentPage = pIdx
-                                                isHorizontalScroll -> scope.launch { horizontalListState.animateScrollToItem(pIdx) }
-                                                else -> scope.launch { listState.animateScrollToItem(pIdx) }
-                                            }
-                                        },
-                                        label = { Text("Page ${pIdx + 1}") },
-                                        colors = AssistChipDefaults.assistChipColors(
-                                            containerColor = if (isCurrentPageMatch) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                            labelColor = if (isCurrentPageMatch) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                        ),
-                                        border = if (isCurrentPageMatch) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-                                    )
-                                }
-                            }
-                        }
-                    } else if (isSearchActive && searchQuery.trim().length >= 2 && !isSearching && searchDetailedMatches.isEmpty()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Info,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "No matches found for \"$searchQuery\"",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
-                                )
-                            }
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .background(if (isNightMode) Color.Black else Color(0xFFF4F5F9))
-                            .clipToBounds()
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(canvasBg)
+                        .clipToBounds()
                             .onGloballyPositioned { coords ->
                                 readerRootBounds = coords.boundsInRoot()
                             }
@@ -2165,7 +1521,12 @@ fun PdfReaderScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(16.dp),
+                                        .padding(
+                                            start = if (fitToScreen) 16.dp else 4.dp,
+                                            end = if (fitToScreen) 16.dp else 4.dp,
+                                            top = statusTopInset + 64.dp,
+                                            bottom = navBottomInset + 88.dp
+                                        ),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     val bookPageIdx = bookCurrentPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
@@ -2226,6 +1587,8 @@ fun PdfReaderScreen(
                                             }
                                         },
                                         onPageScreenBoundsChanged = { rect -> selectedPageRootBounds = rect },
+                                        showPageNumberBadge = showScrollMotionHud || isScrubbing,
+                                        onPageNumberClick = { showJumpToPageDialog = true },
                                     )
                                 }
                             } else if (isHorizontalScroll) {
@@ -2241,8 +1604,13 @@ fun PdfReaderScreen(
                                     userScrollEnabled = (!isDrawMode && scale <= 1.05f),
                                     modifier = Modifier.fillMaxSize(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    contentPadding = PaddingValues(16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(if (fitToScreen) 12.dp else 8.dp),
+                                    contentPadding = PaddingValues(
+                                        start = if (fitToScreen) 16.dp else 4.dp,
+                                        end = if (fitToScreen) 16.dp else 4.dp,
+                                        top = statusTopInset + 64.dp,
+                                        bottom = navBottomInset + 88.dp
+                                    ),
                                 ) {
                                     items(
                                         count = pageCount,
@@ -2312,6 +1680,8 @@ fun PdfReaderScreen(
                                                     }
                                                 },
                                                 onPageScreenBoundsChanged = { rect -> selectedPageRootBounds = rect },
+                                                showPageNumberBadge = showScrollMotionHud || isScrubbing,
+                                                onPageNumberClick = { showJumpToPageDialog = true },
                                             )
                                         }
                                     }
@@ -2329,8 +1699,13 @@ fun PdfReaderScreen(
                                     userScrollEnabled = (!isDrawMode && scale <= 1.05f),
                                     modifier = Modifier.fillMaxSize(),
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    contentPadding = PaddingValues(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(if (fitToScreen) 12.dp else 8.dp),
+                                    contentPadding = PaddingValues(
+                                        start = if (fitToScreen) 16.dp else 4.dp,
+                                        end = if (fitToScreen) 16.dp else 4.dp,
+                                        top = statusTopInset + if (fitToScreen) 64.dp else 60.dp,
+                                        bottom = navBottomInset + if (fitToScreen) 92.dp else 86.dp
+                                    ),
                                 ) {
                                     items(
                                         count = pageCount,
@@ -2394,6 +1769,8 @@ fun PdfReaderScreen(
                                                 }
                                             },
                                             onPageScreenBoundsChanged = { rect -> selectedPageRootBounds = rect },
+                                            showPageNumberBadge = showScrollMotionHud || isScrubbing,
+                                            onPageNumberClick = { showJumpToPageDialog = true },
                                         )
                                     }
                                 }
@@ -2943,17 +2320,12 @@ fun PdfReaderScreen(
                             selWords.isNotEmpty()
 
                         var lastToolbarOffset by remember { mutableStateOf(IntOffset.Zero) }
-                        var lastActivePage by remember { mutableIntStateOf(0) }
                         var lastSelectedSlice by remember { mutableStateOf<List<PageWordBox>>(emptyList()) }
-                        var lastMergedLines by remember { mutableStateOf<List<PageWordBox>>(emptyList()) }
 
                         if (hasValidSelection && activeSelPage != null) {
                             val lo = minOf(selectedWordStart!!, selectedWordEnd!!).coerceIn(0, selWords.lastIndex)
                             val hi = maxOf(selectedWordStart!!, selectedWordEnd!!).coerceIn(0, selWords.lastIndex)
-                            val slice = selWords.subList(lo, hi + 1).toList()
-                            lastActivePage = activeSelPage
-                            lastSelectedSlice = slice
-                            lastMergedLines = mergeSelectedWordBoxesByLine(slice)
+                            lastSelectedSlice = selWords.subList(lo, hi + 1).toList()
                         }
 
                         androidx.compose.animation.AnimatedVisibility(
@@ -2978,9 +2350,7 @@ fun PdfReaderScreen(
                             )
                         ) {
                             if (lastSelectedSlice.isNotEmpty()) {
-                                val targetPage = lastActivePage
                                 val selectedSlice = lastSelectedSlice
-                                val mergedLines = lastMergedLines
                                 val selMinLeft = selectedSlice.minOf { it.normLeft }
                                 val selMinTop = selectedSlice.minOf { it.normTop }
                                 val selMaxRight = selectedSlice.maxOf { it.normRight }
@@ -2993,11 +2363,11 @@ fun PdfReaderScreen(
                                 val toolbarOffsetPx = if (hasValidSelection && rootRect != null && pageRect != null && rootRect.width > 0f && rootRect.height > 0f) {
                                     val marginPx = with(density) { 12.dp.toPx() }
                                     val gapPx = with(density) { 14.dp.toPx() }
-                                    val handleClearancePx = with(density) { 26.dp.toPx() }
+                                    val handleClearancePx = with(density) { 30.dp.toPx() }
                                     val tbW = toolbarMeasuredSize.width.takeIf { it > 0 }?.toFloat()
-                                        ?: with(density) { 280.dp.toPx() }
+                                        ?: with(density) { 104.dp.toPx() }
                                     val tbH = toolbarMeasuredSize.height.takeIf { it > 0 }?.toFloat()
-                                        ?: with(density) { 116.dp.toPx() }
+                                        ?: with(density) { 44.dp.toPx() }
 
                                     val selLeft = (pageRect.left - rootRect.left) + selMinLeft * pageRect.width
                                     val selTop = (pageRect.top - rootRect.top) + selMinTop * pageRect.height
@@ -3027,309 +2397,283 @@ fun PdfReaderScreen(
                                     lastToolbarOffset
                                 }
 
-                                fun applyLineMarkup(kind: String, color: Color) {
-                                    val list = pageTextMarkups.getOrPut(targetPage) { mutableListOf() }
-                                    mergedLines.forEach { lineBox ->
-                                        list.add(
-                                            PageTextMarkup(
-                                                id = System.nanoTime(),
-                                                pageIndex = targetPage,
-                                                normLeft = lineBox.normLeft,
-                                                normTop = lineBox.normTop,
-                                                normRight = lineBox.normRight,
-                                                normBottom = lineBox.normBottom,
-                                                kind = kind,
-                                                color = color
-                                            )
-                                        )
-                                    }
-                                    persistAnnotationsNow()
-                                    clearTextSelection()
-                                }
-
                                 Box(
                                     modifier = Modifier
                                         .offset { toolbarOffsetPx }
                                 ) {
-                                    if (!showFontStylePanel) {
-                                        PdfTextSelectionToolbar(
-                                            onCopy = {
-                                                val copied = buildSelectedText(selectedSlice)
-                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Selected PDF Text", copied))
-                                                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-                                                clearTextSelection()
-                                            },
-                                            onHighlight = {
-                                                applyLineMarkup("HIGHLIGHT", Color(0xFFFFEB3B))
-                                            },
-                                            onUnderline = {
-                                                applyLineMarkup("UNDERLINE", Color(0xFF1976D2))
-                                            },
-                                            onStrikethrough = {
-                                                applyLineMarkup("STRIKETHROUGH", Color(0xFFE53935))
-                                            },
-                                            onBold = {
-                                                val list = pageStyledTexts.getOrPut(targetPage) { mutableListOf() }
-                                                mergedLines.forEach { lineBox ->
-                                                    list.add(
-                                                        PdfStyledTextAnnotation(
-                                                            id = System.nanoTime(),
-                                                            pageIndex = targetPage,
-                                                            normLeft = lineBox.normLeft,
-                                                            normTop = lineBox.normTop,
-                                                            normRight = lineBox.normRight,
-                                                            normBottom = lineBox.normBottom,
-                                                            text = lineBox.text,
-                                                            fontFamily = "Sans",
-                                                            fontSizeSp = 13f,
-                                                            isBold = true,
-                                                            isItalic = false,
-                                                            textColorArgb = 0xFF111827L
-                                                        )
-                                                    )
-                                                }
-                                                persistAnnotationsNow()
-                                                Toast.makeText(context, "Bold text annotation applied", Toast.LENGTH_SHORT).show()
-                                                clearTextSelection()
-                                            },
-                                            onFontStyle = {
-                                                showFontStylePanel = true
-                                            },
-                                            onSizeMeasured = { toolbarMeasuredSize = it }
-                                        )
-                                    } else {
-                                        PdfFontStylePanel(
-                                            initialFontFamily = "Sans",
-                                            initialFontSizeSp = 13f,
-                                            initialIsBold = true,
-                                            initialIsItalic = false,
-                                            initialColorArgb = 0xFF111827L,
-                                            onApply = { family, sizeSp, bold, italic, colorArgb ->
-                                                val list = pageStyledTexts.getOrPut(targetPage) { mutableListOf() }
-                                                mergedLines.forEach { lineBox ->
-                                                    list.add(
-                                                        PdfStyledTextAnnotation(
-                                                            id = System.nanoTime(),
-                                                            pageIndex = targetPage,
-                                                            normLeft = lineBox.normLeft,
-                                                            normTop = lineBox.normTop,
-                                                            normRight = lineBox.normRight,
-                                                            normBottom = lineBox.normBottom,
-                                                            text = lineBox.text,
-                                                            fontFamily = family,
-                                                            fontSizeSp = sizeSp,
-                                                            isBold = bold,
-                                                            isItalic = italic,
-                                                            textColorArgb = colorArgb
-                                                        )
-                                                    )
-                                                }
-                                                persistAnnotationsNow()
-                                                Toast.makeText(context, "Text style annotation applied", Toast.LENGTH_SHORT).show()
-                                                clearTextSelection()
-                                            },
-                                            onDismiss = { showFontStylePanel = false }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Bottom Controls Row: Page Indicator + Prev/Next (Left) & Fit/Zoom Controller (Right)
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = showControls || isDrawMode || showThumbnailsSidebar,
-                            enter = fadeIn() + slideInVertically { it },
-                            exit = fadeOut() + slideOutVertically { it },
-                            modifier = Modifier.align(Alignment.BottomCenter)
-                        ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .navigationBarsPadding()
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            // Page Indicator, Prev/Next & Thumbnails Toggle
-                            if (pageCount > 0) {
-                                val currentPageIdx by remember {
-                                    derivedStateOf {
-                                        (when {
-                                            isBookMode -> bookCurrentPage
-                                            isHorizontalScroll -> horizontalListState.firstVisibleItemIndex
-                                            else -> listState.firstVisibleItemIndex
-                                        }).coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-                                    }
-                                }
-                                val currentPage = currentPageIdx + 1
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                                        shape = RoundedCornerShape(12.dp),
-                                        shadowElevation = 4.dp,
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                                        ) {
-                                            TactileIconButton(
-                                                onClick = {
-                                                    val prev = (currentPageIdx - 1).coerceAtLeast(0)
-                                                    if (isBookMode) {
-                                                        bookCurrentPage = prev
-                                                    } else if (isHorizontalScroll) {
-                                                        scope.launch { horizontalListState.animateScrollToItem(prev) }
-                                                    } else {
-                                                        scope.launch { listState.animateScrollToItem(prev) }
-                                                    }
-                                                },
-                                                enabled = currentPageIdx > 0,
-                                                modifier = Modifier.size(28.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.ChevronLeft,
-                                                    contentDescription = "Previous Page",
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                            Text(
-                                                text = "$currentPage / $pageCount",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier
-                                                    .clickable { showJumpToPageDialog = true }
-                                                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                                            )
-                                            TactileIconButton(
-                                                onClick = {
-                                                    val next = (currentPageIdx + 1).coerceAtMost(pageCount - 1)
-                                                    if (isBookMode) {
-                                                        bookCurrentPage = next
-                                                    } else if (isHorizontalScroll) {
-                                                        scope.launch { horizontalListState.animateScrollToItem(next) }
-                                                    } else {
-                                                        scope.launch { listState.animateScrollToItem(next) }
-                                                    }
-                                                },
-                                                enabled = currentPageIdx < pageCount - 1,
-                                                modifier = Modifier.size(28.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.ChevronRight,
-                                                    contentDescription = "Next Page",
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                Spacer(modifier = Modifier.size(1.dp))
-                            }
-
-                            // Fit Mode + Quick Zoom Pill Controller
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    color = if (fitToScreen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    shadowElevation = 4.dp,
-                                    modifier = Modifier.clickable {
-                                        fitToScreen = !fitToScreen
-                                        scale = 1f
-                                        offset = Offset.Zero
-                                        Toast.makeText(
-                                            context,
-                                            if (fitToScreen) "Fit to Screen" else "Fit to Width",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                ) {
-                                    Text(
-                                        text = if (fitToScreen) "Fit S" else "Fit W",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (fitToScreen) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+                                    PdfTextSelectionToolbar(
+                                        onCopy = {
+                                            val copied = buildSelectedText(selectedSlice)
+                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Selected PDF Text", copied))
+                                            Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                                            clearTextSelection()
+                                        },
+                                        onSizeMeasured = { toolbarMeasuredSize = it }
                                     )
                                 }
                             }
                         }
-                        }
+
+                        // Bottom Controls Row removed (page number badge now renders cleanly at bottom-left of each page)
 
                         // Fast-Scroll Page Scrubber for Large PDFs (vertical mode)
                         if (pageCount > 5 && !isBookMode && !isHorizontalScroll && !isDrawMode && scale <= 1.05f) {
-                            var isScrubbing by remember { mutableStateOf(false) }
-                            var scrubberTrackHeight by remember { mutableFloatStateOf(1f) }
+                            var scrubberTrackHeightPx by remember { mutableIntStateOf(1) }
                             var scrubberFraction by remember { mutableFloatStateOf(0f) }
+                            var scrubTargetIndex by remember(activeFile.path) { mutableIntStateOf(0) }
+                            val scrubPreviewCache = remember(activeFile.path) {
+                                android.util.LruCache<Int, Pair<Bitmap, Float>>(24)
+                            }
+                            var scrubPreviewBitmap by remember(activeFile.path) { mutableStateOf<Bitmap?>(null) }
+                            var scrubPreviewAspect by remember(activeFile.path) { mutableFloatStateOf(0.707f) }
+                            val density = androidx.compose.ui.platform.LocalDensity.current
+                            val isDarkTab = MaterialTheme.colorScheme.surface.red < 0.3f
+                            val tabBgColor = if (isDarkTab) Color(0xFF2B2C30) else Color.White
+                            val tabChevronColor = if (isDarkTab) Color(0xFFD5D7DD) else Color(0xFF5F6368)
+                            val tabBorderColor = if (isDarkTab) Color(0xFF3E4048) else Color(0xFFE6E8EC)
+                            val tabHeightDp = 58.dp
                             val activeFraction by remember {
                                 derivedStateOf {
                                     if (isScrubbing) scrubberFraction
                                     else (listState.firstVisibleItemIndex / (pageCount - 1).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
                                 }
                             }
+                            val currentVisiblePage by remember {
+                                derivedStateOf {
+                                    if (isScrubbing) {
+                                        scrubTargetIndex + 1
+                                    } else {
+                                        (listState.firstVisibleItemIndex + 1).coerceIn(1, pageCount)
+                                    }
+                                }
+                            }
+
+                            // Async fast miniature page thumbnail render while dragging
+                            LaunchedEffect(isScrubbing, scrubTargetIndex, pdfRenderer) {
+                                val r = pdfRenderer ?: return@LaunchedEffect
+                                if (!isScrubbing) return@LaunchedEffect
+                                val cachedBase = pageCache.get(scrubTargetIndex)
+                                if (cachedBase != null && cachedBase.height > 0) {
+                                    scrubPreviewBitmap = cachedBase
+                                    scrubPreviewAspect = cachedBase.width.toFloat() / cachedBase.height.toFloat()
+                                    return@LaunchedEffect
+                                }
+                                val cachedSmall = scrubPreviewCache.get(scrubTargetIndex)
+                                if (cachedSmall != null) {
+                                    scrubPreviewBitmap = cachedSmall.first
+                                    scrubPreviewAspect = cachedSmall.second
+                                    return@LaunchedEffect
+                                }
+                                scrubPreviewBitmap = null
+                                val fallbackRatio = pageAspectRatios[scrubTargetIndex]
+                                if (fallbackRatio != null && fallbackRatio > 0f) {
+                                    scrubPreviewAspect = fallbackRatio
+                                }
+                                val rendered = com.apusapp.pdf.render.PdfRenderEngine.renderFastPreview(
+                                    renderer = r,
+                                    pageIndex = scrubTargetIndex,
+                                    renderLock = renderLock
+                                )
+                                if (rendered != null) {
+                                    scrubPreviewCache.put(scrubTargetIndex, rendered)
+                                    scrubPreviewBitmap = rendered.first
+                                    scrubPreviewAspect = rendered.second
+                                }
+                            }
+
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.CenterEnd)
                                     .fillMaxHeight(0.68f)
-                                    .padding(end = 4.dp)
-                                    .width(28.dp)
-                                    .pointerInput(pageCount) {
-                                        detectDragGestures(
-                                            onDragStart = { startOffset ->
-                                                isScrubbing = true
-                                                scrubberTrackHeight = size.height.coerceAtLeast(1).toFloat()
-                                                val frac = (startOffset.y / scrubberTrackHeight).coerceIn(0f, 1f)
-                                                scrubberFraction = frac
-                                                val target = (frac * (pageCount - 1)).roundToInt().coerceIn(0, pageCount - 1)
-                                                scope.launch { listState.scrollToItem(target) }
-                                            },
-                                            onDragEnd = { isScrubbing = false },
-                                            onDragCancel = { isScrubbing = false },
-                                            onDrag = { change, _ ->
-                                                change.consume()
-                                                val frac = (change.position.y / scrubberTrackHeight).coerceIn(0f, 1f)
-                                                scrubberFraction = frac
-                                                val target = (frac * (pageCount - 1)).roundToInt().coerceIn(0, pageCount - 1)
-                                                scope.launch { listState.scrollToItem(target) }
-                                            }
-                                        )
-                                    },
+                                    .onSizeChanged { scrubberTrackHeightPx = it.height.coerceAtLeast(1) },
                                 contentAlignment = Alignment.TopEnd
                             ) {
-                                val thumbOffsetDp = (activeFraction * 260f).dp
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.offset(y = thumbOffsetDp)
+                                val trackHeightDp = with(density) { scrubberTrackHeightPx.toDp() }
+                                val thumbTravelDp = (trackHeightDp - tabHeightDp).coerceAtLeast(0.dp)
+                                val thumbOffsetDp = thumbTravelDp * activeFraction
+
+                                val previewWidthDp = 136.dp
+                                val safeAspect = scrubPreviewAspect.coerceIn(0.48f, 1.8f)
+                                val previewHeightDp = (previewWidthDp / safeAspect).coerceIn(110.dp, 215.dp)
+                                val previewRawTopDp = thumbOffsetDp + (tabHeightDp - previewHeightDp) / 2f
+                                val previewMaxTopDp = (trackHeightDp - previewHeightDp).coerceAtLeast(0.dp)
+                                val previewOffsetDp = previewRawTopDp.coerceIn(0.dp, previewMaxTopDp)
+
+                                // Floating Miniature Page Preview Card beside Chevron Tab while dragging
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = isScrubbing,
+                                    enter = fadeIn(animationSpec = androidx.compose.animation.core.tween(90)) +
+                                        scaleIn(initialScale = 0.94f, animationSpec = androidx.compose.animation.core.tween(110)),
+                                    exit = fadeOut(animationSpec = androidx.compose.animation.core.tween(160)),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(end = 44.dp)
+                                        .offset(y = previewOffsetDp)
                                 ) {
-                                    if (isScrubbing) {
-                                        val scrubPage = (activeFraction * (pageCount - 1)).roundToInt().coerceIn(0, pageCount - 1) + 1
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.primary,
-                                            shape = RoundedCornerShape(10.dp),
-                                            shadowElevation = 4.dp
-                                        ) {
-                                            Text(
-                                                text = "$scrubPage / $pageCount",
-                                                color = MaterialTheme.colorScheme.onPrimary,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                            )
+                                    Surface(
+                                        color = Color.White,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, Color(0xFFD0D5DD)),
+                                        shadowElevation = 12.dp,
+                                        modifier = Modifier.size(width = previewWidthDp, height = previewHeightDp)
+                                    ) {
+                                        Box(modifier = Modifier.fillMaxSize()) {
+                                            val bmp = scrubPreviewBitmap
+                                            if (bmp != null) {
+                                                Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = "Page $currentVisiblePage preview",
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentScale = ContentScale.Crop,
+                                                    filterQuality = FilterQuality.Medium
+                                                )
+                                            } else {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .background(Color(0xFFF8FAFC)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(22.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = ApusCoral
+                                                    )
+                                                }
+                                            }
+
+                                            // Bottom-right dark page number pill matching pro reader style
+                                            Surface(
+                                                color = Color.Black.copy(alpha = 0.65f),
+                                                shape = RoundedCornerShape(4.dp),
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "$currentVisiblePage",
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    softWrap = false,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
                                         }
                                     }
+                                }
+
+                                // Flush right-edge docked chevron handle (only shown on page motion / scroll or active drag)
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = showScrollMotionHud || isScrubbing,
+                                    enter = slideInHorizontally(animationSpec = androidx.compose.animation.core.tween(160)) { it } +
+                                        fadeIn(animationSpec = androidx.compose.animation.core.tween(140)),
+                                    exit = slideOutHorizontally(animationSpec = androidx.compose.animation.core.tween(220)) { it } +
+                                        fadeOut(animationSpec = androidx.compose.animation.core.tween(180)),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(y = thumbOffsetDp)
+                                ) {
                                     Surface(
-                                        color = if (isScrubbing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.size(width = 8.dp, height = 36.dp)
-                                    ) {}
+                                        color = tabBgColor,
+                                        shape = RoundedCornerShape(
+                                            topStart = 18.dp,
+                                            bottomStart = 18.dp,
+                                            topEnd = 0.dp,
+                                            bottomEnd = 0.dp
+                                        ),
+                                        border = BorderStroke(0.5.dp, tabBorderColor),
+                                        shadowElevation = 6.dp,
+                                        modifier = Modifier.size(width = 34.dp, height = tabHeightDp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            androidx.compose.foundation.Canvas(
+                                                modifier = Modifier.size(width = 16.dp, height = 28.dp)
+                                            ) {
+                                                val stroke = Stroke(
+                                                    width = 2.6.dp.toPx(),
+                                                    cap = StrokeCap.Round,
+                                                    join = StrokeJoin.Round
+                                                )
+                                                val cx = size.width / 2f
+                                                val halfW = size.width * 0.34f
+                                                val chevronH = size.height * 0.19f
+
+                                                // Top up chevron (^)
+                                                val topBaseY = size.height * 0.31f
+                                                val upPath = ComposePath().apply {
+                                                    moveTo(cx - halfW, topBaseY)
+                                                    lineTo(cx, topBaseY - chevronH)
+                                                    lineTo(cx + halfW, topBaseY)
+                                                }
+                                                drawPath(upPath, color = tabChevronColor, style = stroke)
+
+                                                // Bottom down chevron (v)
+                                                val botBaseY = size.height * 0.69f
+                                                val downPath = ComposePath().apply {
+                                                    moveTo(cx - halfW, botBaseY)
+                                                    lineTo(cx, botBaseY + chevronH)
+                                                    lineTo(cx + halfW, botBaseY)
+                                                }
+                                                drawPath(downPath, color = tabChevronColor, style = stroke)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Right-edge touch/drag & tap strip active only while chevron handle is shown
+                                val latestThumbTopPx by rememberUpdatedState(with(density) { thumbOffsetDp.toPx() })
+                                if (showScrollMotionHud || isScrubbing) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .fillMaxHeight()
+                                        .width(42.dp)
+                                        .pointerInput(pageCount) {
+                                            detectTapGestures { tapOffset ->
+                                                val thumbTopPx = latestThumbTopPx
+                                                val thumbHeightPx = with(density) { tabHeightDp.toPx() }
+                                                val thumbMidPx = thumbTopPx + thumbHeightPx / 2f
+                                                if (tapOffset.y in (thumbTopPx - 20f)..(thumbTopPx + thumbHeightPx + 20f)) {
+                                                    val cur = listState.firstVisibleItemIndex
+                                                    val nextTarget = if (tapOffset.y < thumbMidPx) {
+                                                        (cur - 1).coerceAtLeast(0)
+                                                    } else {
+                                                        (cur + 1).coerceAtMost(pageCount - 1)
+                                                    }
+                                                    scope.launch { listState.animateScrollToItem(nextTarget) }
+                                                }
+                                            }
+                                        }
+                                        .pointerInput(pageCount) {
+                                            detectDragGestures(
+                                                onDragStart = { startOffset ->
+                                                    val h = size.height.coerceAtLeast(1).toFloat()
+                                                    val frac = (startOffset.y / h).coerceIn(0f, 1f)
+                                                    scrubberFraction = frac
+                                                    scrubTargetIndex = (frac * (pageCount - 1)).roundToInt().coerceIn(0, pageCount - 1)
+                                                    isScrubbing = true
+                                                },
+                                                onDragEnd = {
+                                                    val target = scrubTargetIndex
+                                                    scope.launch {
+                                                        listState.scrollToItem(target)
+                                                        isScrubbing = false
+                                                    }
+                                                },
+                                                onDragCancel = { isScrubbing = false },
+                                                onDrag = { change, _ ->
+                                                    change.consume()
+                                                    val h = size.height.coerceAtLeast(1).toFloat()
+                                                    val frac = (change.position.y / h).coerceIn(0f, 1f)
+                                                    scrubberFraction = frac
+                                                    scrubTargetIndex = (frac * (pageCount - 1)).roundToInt().coerceIn(0, pageCount - 1)
+                                                }
+                                            )
+                                        }
+                                )
                                 }
                             }
                         }
@@ -3342,7 +2686,9 @@ fun PdfReaderScreen(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .navigationBarsPadding()
-                                .padding(bottom = 64.dp)
+                                .padding(
+                                    bottom = if (showControls && !hideControlsForMotion && !isDrawMode && !isSearchActive && !showMenu) 96.dp else 32.dp
+                                )
                         ) {
                             Surface(
                                 color = Color.Black.copy(alpha = 0.74f),
@@ -3389,7 +2735,7 @@ fun PdfReaderScreen(
                                 modifier = Modifier
                                     .statusBarsPadding()
                                     .navigationBarsPadding()
-                                    .padding(start = 8.dp, top = 68.dp, bottom = 60.dp)
+                                    .padding(start = 8.dp, top = 72.dp, bottom = 88.dp)
                                     .width(120.dp)
                                     .fillMaxHeight()
                             ) {
@@ -3450,11 +2796,551 @@ fun PdfReaderScreen(
                                 }
                             }
                         }
+                }
+            }
+        }
+
+        // Floating Translucent Header Overlay (Back Circle + Title + 4-Button Capsule or Search Pill)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = (showControls && !hideControlsForMotion) || isSearchActive || isDrawMode || showThumbnailsSidebar || isLoading || isPasswordProtected || errorMessage != null,
+            enter = fadeIn(animationSpec = androidx.compose.animation.core.tween(180)) +
+                slideInVertically(animationSpec = androidx.compose.animation.core.tween(200)) { -it },
+            exit = fadeOut(animationSpec = androidx.compose.animation.core.tween(160)) +
+                slideOutVertically(animationSpec = androidx.compose.animation.core.tween(180)) { -it },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+        ) {
+            val topScrimColors = if (useDarkChrome) {
+                listOf(
+                    Color.Black.copy(alpha = 0.84f),
+                    Color.Black.copy(alpha = 0.44f),
+                    Color.Transparent
+                )
+            } else {
+                listOf(
+                    Color(0xFFF4F5F9).copy(alpha = 0.94f),
+                    Color(0xFFF4F5F9).copy(alpha = 0.56f),
+                    Color.Transparent
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(colors = topScrimColors))
+                    .statusBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = {
+                            if (isSearchActive) {
+                                isSearchActive = false
+                                searchQuery = ""
+                                searchDetailedMatches = emptyList()
+                                currentSearchIndex = 0
+                            } else {
+                                handleBack()
+                            }
+                        },
+                        shape = CircleShape,
+                        color = pillContainerColor,
+                        border = BorderStroke(0.8.dp, pillBorderColor),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = if (isSearchActive) "Close Search" else "Back",
+                                tint = pillContentColor,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(10.dp))
+
+                    if (isSearchActive) {
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = pillContainerColor,
+                            border = BorderStroke(0.8.dp, pillBorderColor),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(start = 14.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = {
+                                        searchQuery = it
+                                        currentSearchIndex = 0
+                                    },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        color = pillContentColor,
+                                        fontSize = 14.5.sp
+                                    ),
+                                    cursorBrush = SolidColor(ApusCoral),
+                                    modifier = Modifier.weight(1f),
+                                    decorationBox = { innerTextField ->
+                                        Box(contentAlignment = Alignment.CenterStart) {
+                                            if (searchQuery.isEmpty()) {
+                                                Text(
+                                                    text = "Find in file...",
+                                                    color = pillSecondaryColor,
+                                                    fontSize = 14.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            innerTextField()
+                                        }
+                                    }
+                                )
+                                if (isSearching) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier
+                                            .padding(horizontal = 6.dp)
+                                            .size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = ApusCoral
+                                    )
+                                } else if (searchQuery.isNotBlank()) {
+                                    val counterText = if (searchDetailedMatches.isNotEmpty()) {
+                                        "${currentSearchIndex + 1}/${searchDetailedMatches.size}"
+                                    } else {
+                                        "0/0"
+                                    }
+                                    Text(
+                                        text = counterText,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (searchDetailedMatches.isNotEmpty()) ApusCoral else Color(0xFFEF4444),
+                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                    )
+                                    ReaderTopPillIconButton(
+                                        icon = Icons.Default.Clear,
+                                        contentDescription = "Clear search",
+                                        tint = pillSecondaryColor,
+                                        onClick = {
+                                            searchQuery = ""
+                                            searchDetailedMatches = emptyList()
+                                            currentSearchIndex = 0
+                                        }
+                                    )
+                                }
+                                ReaderTopPillIconButton(
+                                    icon = Icons.Default.KeyboardArrowUp,
+                                    contentDescription = "Previous Match",
+                                    tint = pillContentColor,
+                                    enabled = searchDetailedMatches.isNotEmpty(),
+                                    onClick = {
+                                        if (searchDetailedMatches.isNotEmpty()) {
+                                            currentSearchIndex = if (currentSearchIndex > 0) currentSearchIndex - 1 else searchDetailedMatches.size - 1
+                                            val match = searchDetailedMatches[currentSearchIndex]
+                                            when {
+                                                isBookMode -> bookCurrentPage = match.pageIndex
+                                                isHorizontalScroll -> scope.launch { horizontalListState.animateScrollToItem(match.pageIndex) }
+                                                else -> scope.launch { listState.animateScrollToItem(match.pageIndex) }
+                                            }
+                                        }
+                                    }
+                                )
+                                ReaderTopPillIconButton(
+                                    icon = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Next Match",
+                                    tint = pillContentColor,
+                                    enabled = searchDetailedMatches.isNotEmpty(),
+                                    onClick = {
+                                        if (searchDetailedMatches.isNotEmpty()) {
+                                            currentSearchIndex = (currentSearchIndex + 1) % searchDetailedMatches.size
+                                            val match = searchDetailedMatches[currentSearchIndex]
+                                            when {
+                                                isBookMode -> bookCurrentPage = match.pageIndex
+                                                isHorizontalScroll -> scope.launch { horizontalListState.animateScrollToItem(match.pageIndex) }
+                                                else -> scope.launch { listState.animateScrollToItem(match.pageIndex) }
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = activeFile.name,
+                            color = headerTitleColor,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        if (!isLoading && !isPasswordProtected && errorMessage == null) {
+                            Spacer(modifier = Modifier.width(10.dp))
+
+                            val currentActivePage = when {
+                                isBookMode -> bookCurrentPage
+                                isHorizontalScroll -> horizontalListState.firstVisibleItemIndex
+                                else -> listState.firstVisibleItemIndex
+                            }
+                            val isBookmarked = currentActivePage in bookmarkedPages
+
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = pillContainerColor,
+                                border = BorderStroke(0.8.dp, pillBorderColor),
+                                shadowElevation = 6.dp,
+                                modifier = Modifier.height(44.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ReaderTopPillIconButton(
+                                        icon = Icons.Outlined.Search,
+                                        contentDescription = "Search Document",
+                                        tint = pillContentColor,
+                                        onClick = { isSearchActive = true }
+                                    )
+                                    ReaderTopPillIconButton(
+                                        icon = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                        contentDescription = "Bookmark Page",
+                                        tint = if (isBookmarked) ApusCoral else pillContentColor,
+                                        onClick = { toggleBookmark(currentActivePage) }
+                                    )
+                                    ReaderTopPillIconButton(
+                                        icon = Icons.Outlined.ScreenRotation,
+                                        contentDescription = if (isLandscape) "Switch to Portrait" else "Switch to Landscape",
+                                        tint = pillContentColor,
+                                        onClick = {
+                                            HapticManager.light()
+                                            activity?.let { act ->
+                                                act.requestedOrientation = if (isLandscape) {
+                                                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                                } else {
+                                                    ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                                                }
+                                            }
+                                        }
+                                    )
+                                    ReaderTopPillIconButton(
+                                        icon = Icons.Default.MoreVert,
+                                        contentDescription = "More Options",
+                                        tint = pillContentColor,
+                                        onClick = { showMenu = true }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
+                // Search Results Chips Bar or No Matches Banner inside Top Overlay
+                if (isSearchActive && searchDetailedMatches.isNotEmpty()) {
+                    val matchingPageSet = remember(searchDetailedMatches) {
+                        searchDetailedMatches.map { it.pageIndex }.distinct()
+                    }
+                    val activeMatchPageIndex = if (searchDetailedMatches.isNotEmpty() && currentSearchIndex in searchDetailedMatches.indices) {
+                        searchDetailedMatches[currentSearchIndex].pageIndex
+                    } else -1
+                    Surface(
+                        color = pillContainerColor,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(0.8.dp, pillBorderColor),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            matchingPageSet.forEach { pIdx ->
+                                val isCurrentPageMatch = pIdx == activeMatchPageIndex
+                                AssistChip(
+                                    onClick = {
+                                        val firstMatchOnPageIdx = searchDetailedMatches.indexOfFirst { it.pageIndex == pIdx }
+                                        if (firstMatchOnPageIdx >= 0) {
+                                            currentSearchIndex = firstMatchOnPageIdx
+                                        }
+                                        when {
+                                            isBookMode -> bookCurrentPage = pIdx
+                                            isHorizontalScroll -> scope.launch { horizontalListState.animateScrollToItem(pIdx) }
+                                            else -> scope.launch { listState.animateScrollToItem(pIdx) }
+                                        }
+                                    },
+                                    label = { Text("Page ${pIdx + 1}") },
+                                    colors = AssistChipDefaults.assistChipColors(
+                                        containerColor = if (isCurrentPageMatch) ApusCoral.copy(alpha = 0.16f) else Color.Transparent,
+                                        labelColor = if (isCurrentPageMatch) ApusCoral else pillContentColor
+                                    ),
+                                    border = BorderStroke(
+                                        width = if (isCurrentPageMatch) 1.2.dp else 0.8.dp,
+                                        color = if (isCurrentPageMatch) ApusCoral else pillBorderColor
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                } else if (isSearchActive && searchQuery.trim().length >= 2 && !isSearching && searchDetailedMatches.isEmpty()) {
+                    Surface(
+                        color = pillContainerColor,
+                        border = BorderStroke(0.8.dp, pillBorderColor),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = null,
+                                tint = Color(0xFFEF4444),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "No matches found for \"$searchQuery\"",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = pillContentColor
+                            )
+                        }
+                    }
+                }
             }
         }
+
+        // Floating Bottom Capsule Action Pill (Open, Share, Rename, File info, Print)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showControls && !hideControlsForMotion && !isSearchActive && !isDrawMode && !isLoading && !isPasswordProtected && errorMessage == null && !showMenu,
+            enter = fadeIn(animationSpec = androidx.compose.animation.core.tween(180)) +
+                slideInVertically(animationSpec = androidx.compose.animation.core.tween(200)) { it },
+            exit = fadeOut(animationSpec = androidx.compose.animation.core.tween(160)) +
+                slideOutVertically(animationSpec = androidx.compose.animation.core.tween(180)) { it },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(30.dp),
+                color = pillContainerColor,
+                border = BorderStroke(0.8.dp, pillBorderColor),
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ReaderBottomBarButton(
+                        icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                        label = "Open",
+                        tint = pillContentColor,
+                        onClick = { openWith(context, activeFile) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReaderBottomBarButton(
+                        icon = Icons.Outlined.Share,
+                        label = "Share",
+                        tint = pillContentColor,
+                        onClick = { sharePdfFile(context, activeFile) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReaderBottomBarButton(
+                        icon = Icons.Outlined.EditNote,
+                        label = "Rename",
+                        tint = pillContentColor,
+                        onClick = { showRenameDialog = true },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReaderBottomBarButton(
+                        icon = Icons.Outlined.Info,
+                        label = "File info",
+                        tint = pillContentColor,
+                        onClick = { showFileInfoDialog = true },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReaderBottomBarButton(
+                        icon = Icons.Outlined.Print,
+                        label = "Print",
+                        tint = pillContentColor,
+                        onClick = { printPdf(context, activeFile) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+    // More Options Bottom Sheet Overlay (Light/Dark grouped layout)
+    BackHandler(enabled = showMenu) { showMenu = false }
+
+    androidx.compose.animation.AnimatedVisibility(
+        visible = showMenu,
+        enter = fadeIn(animationSpec = androidx.compose.animation.core.tween(180)),
+        exit = fadeOut(animationSpec = androidx.compose.animation.core.tween(180)),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.48f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { showMenu = false }
+                )
+        )
+    }
+
+    androidx.compose.animation.AnimatedVisibility(
+        visible = showMenu,
+        enter = slideInVertically(animationSpec = androidx.compose.animation.core.tween(220)) { it },
+        exit = slideOutVertically(animationSpec = androidx.compose.animation.core.tween(180)) { it },
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+    ) {
+        val currentPageIdx = when {
+            isBookMode -> bookCurrentPage
+            isHorizontalScroll -> horizontalListState.firstVisibleItemIndex
+            else -> listState.firstVisibleItemIndex
+        }.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+
+        PdfMoreOptionsSheet(
+                    fileName = activeFile.name,
+                    pageCount = pageCount,
+                    currentPageIndex = currentPageIdx,
+                    isDrawMode = isDrawMode,
+                    isBookMode = isBookMode,
+                    isHorizontalScroll = isHorizontalScroll,
+                    fitToScreen = fitToScreen,
+                    viewRotation = viewRotation,
+                    bookmarkedCount = bookmarkedPages.size,
+                    hasPageTools = onOpenPageTools != null,
+                    isEncryptedOrUnlocked = isFileEncrypted || activeFile != file,
+                    onDismiss = { showMenu = false },
+                    onJumpToPageIndex = { targetIdx ->
+                        val safeIdx = targetIdx.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                        when {
+                            isBookMode -> bookCurrentPage = safeIdx
+                            isHorizontalScroll -> scope.launch { horizontalListState.scrollToItem(safeIdx) }
+                            else -> scope.launch { listState.scrollToItem(safeIdx) }
+                        }
+                    },
+                    onFileInfo = { showFileInfoDialog = true },
+                    onRename = { showRenameDialog = true },
+                    onShare = { sharePdfFile(context, activeFile) },
+                    onToggleAnnotate = {
+                        HapticManager.light()
+                        isDrawMode = !isDrawMode
+                        if (isDrawMode) {
+                            Toast.makeText(context, "Draw Mode ON: Drag to draw notes or highlight text", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onFindInFile = { isSearchActive = true },
+                    onOpenWith = { openWith(context, activeFile) },
+                    onSave = {
+                        pendingSaveAnnotationMode = false
+                        showApusSaveDialogInReader = true
+                    },
+                    onSaveAs = {
+                        val defaultCopyName = com.apusapp.utils.FileNamingManager.getDefaultFileName()
+                        saveAsLauncher.launch(defaultCopyName)
+                    },
+                    onPrint = { printPdf(context, activeFile) },
+                    onGoToPage = { showJumpToPageDialog = true },
+                    onDelete = { showDeleteDialog = true },
+                    onSaveAsImages = { showSaveAsImagesDialog = true },
+                    onPasswordAction = {
+                        if (onOpenPageTools != null) {
+                            if (isFileEncrypted || activeFile != file) {
+                                onOpenPageTools("unlock", file)
+                            } else {
+                                onOpenPageTools("protect", activeFile)
+                            }
+                        }
+                    },
+                    onToggleBookMode = {
+                        isBookMode = !isBookMode
+                        if (isBookMode) {
+                            val curIdx = if (isHorizontalScroll) {
+                                horizontalListState.firstVisibleItemIndex
+                            } else {
+                                listState.firstVisibleItemIndex
+                            }
+                            bookCurrentPage = curIdx.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                        } else {
+                            scope.launch {
+                                if (isHorizontalScroll) {
+                                    horizontalListState.scrollToItem(bookCurrentPage)
+                                } else {
+                                    listState.scrollToItem(bookCurrentPage)
+                                }
+                            }
+                        }
+                    },
+                    onToggleScrollDirection = {
+                        val curIdx = when {
+                            isBookMode -> bookCurrentPage
+                            isHorizontalScroll -> horizontalListState.firstVisibleItemIndex
+                            else -> listState.firstVisibleItemIndex
+                        }.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                        isBookMode = false
+                        isHorizontalScroll = !isHorizontalScroll
+                        readerPrefs.edit().putBoolean("horizontal_scroll", isHorizontalScroll).apply()
+                        scope.launch {
+                            if (isHorizontalScroll) {
+                                horizontalListState.scrollToItem(curIdx)
+                            } else {
+                                listState.scrollToItem(curIdx)
+                            }
+                        }
+                    },
+                    onToggleFitToScreen = {
+                        fitToScreen = !fitToScreen
+                        scale = 1f
+                        offset = Offset.Zero
+                        Toast.makeText(
+                            context,
+                            if (fitToScreen) "Fit to Screen" else "Fit to Width",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onRotateView = { viewRotation = (viewRotation + 90) % 360 },
+                    onEditSign = { showSignatureDialog = true },
+                    onPageTools = { showPageToolsDialog = true },
+                    onCompressPdf = { onOpenPageTools?.invoke("compress", activeFile) },
+                    onSelectCopyText = { showTextSelectionDialog = true },
+                    onShowBookmarks = { showBookmarksDialog = true },
+                )
+    }
     }
 
     if (showReadingModeDialog) {
@@ -3527,9 +3413,8 @@ fun PdfReaderScreen(
 
     // File Info Dialog
     if (showFileInfoDialog) {
-        FileInfoDialog(
+        com.apusapp.ui.components.DocumentInfoDialog(
             file = activeFile,
-            pageCount = pageCount,
             onDismiss = { showFileInfoDialog = false }
         )
     }
@@ -4240,55 +4125,31 @@ fun PdfReaderScreen(
 
     // Delete PDF Confirmation Dialog
     if (showDeleteDialog) {
-        AlertDialog(
-            onDismissRequest = { showDeleteDialog = false },
-            icon = {
-                Icon(
-                    imageVector = com.apusapp.ui.components.ApusIcons.Delete,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(32.dp)
-                )
-            },
-            title = { Text("Move to Recycle Bin?", fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    text = "Are you sure you want to move \"${activeFile.name}\" to the Recycle Bin? You can restore it anytime within 30 days.",
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDeleteDialog = false
-                        scope.launch {
-                            val res = com.apusapp.utils.TrashManager.moveToTrash(context, activeFile)
-                            res.fold(
-                                onSuccess = {
-                                    Toast.makeText(context, "Moved to Recycle Bin", Toast.LENGTH_SHORT).show()
-                                },
-                                onFailure = {
-                                    if (activeFile.delete()) {
-                                        Toast.makeText(context, "File deleted", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            )
-                            com.apusapp.utils.RecentFilesManager.removeFile(context, activeFile)
-                            onBack()
+        MoveToRecycleBinDialog(
+            title = "Move to Recycle Bin?",
+            fileName = activeFile.name,
+            description = "Items in Recycle Bin are kept for 30 days before permanent deletion.",
+            confirmText = "Move to Bin",
+            cancelText = "Cancel",
+            onDismiss = { showDeleteDialog = false },
+            onConfirm = {
+                showDeleteDialog = false
+                scope.launch {
+                    val res = com.apusapp.utils.TrashManager.moveToTrash(context, activeFile)
+                    res.fold(
+                        onSuccess = {
+                            Toast.makeText(context, "Moved to Recycle Bin", Toast.LENGTH_SHORT).show()
+                        },
+                        onFailure = {
+                            if (activeFile.delete()) {
+                                Toast.makeText(context, "File deleted", Toast.LENGTH_SHORT).show()
+                            }
                         }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text("Move to Bin")
+                    )
+                    com.apusapp.utils.RecentFilesManager.removeFile(context, activeFile)
+                    onBack()
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteDialog = false }) {
-                    Text("Cancel")
-                }
-            },
-            shape = RoundedCornerShape(20.dp)
+            }
         )
     }
 
@@ -5270,6 +5131,8 @@ fun PdfPageItem(
     onSelectionDragStartHandle: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onSelectionDragEndHandle: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onPageScreenBoundsChanged: (androidx.compose.ui.geometry.Rect) -> Unit = {},
+    showPageNumberBadge: Boolean = false,
+    onPageNumberClick: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val cachedBitmap = remember(pageIndex) { pageCache?.get(pageIndex) }
@@ -5369,7 +5232,7 @@ fun PdfPageItem(
         modifier = Modifier
             .fillMaxWidth()
             .wrapContentHeight(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(if (fitToScreen) 12.dp else 4.dp),
         border = if (isHighlighted) BorderStroke(3.dp, Color(0xFFFFB300)) else null,
         elevation = CardDefaults.cardElevation(defaultElevation = if (isHighlighted) 8.dp else 2.dp),
         colors = CardDefaults.cardColors(
@@ -5392,7 +5255,6 @@ fun PdfPageItem(
         ) {
             var pageBoxSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize(1, 1)) }
             val currentLongPressCallback by rememberUpdatedState(onLongPressAtNorm)
-            val currentDismissCallback by rememberUpdatedState(onTapToDismissSelection)
             val displayBitmap = bitmap
             if (displayBitmap != null) {
                 val colorFilter = when (readingMode) {
@@ -5412,18 +5274,43 @@ fun PdfPageItem(
                         .onSizeChanged { pageBoxSize = it }
                         .then(
                             if (enableLongPressTextSelect) {
-                                Modifier.pointerInput(pageIndex, enableLongPressTextSelect, hasAnySelection) {
-                                    detectTapGestures(
-                                        onTap = if (hasAnySelection) { { currentDismissCallback() } } else null,
-                                        onLongPress = { pos ->
+                                Modifier.pointerInput(pageIndex, enableLongPressTextSelect) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        val slop = viewConfiguration.touchSlop
+                                        val startPos = down.position
+                                        val deadline = android.os.SystemClock.uptimeMillis() + viewConfiguration.longPressTimeoutMillis
+                                        var movedTooMuch = false
+                                        var released = false
+                                        while (!released && !movedTooMuch) {
+                                            val remaining = deadline - android.os.SystemClock.uptimeMillis()
+                                            if (remaining <= 0L) break
+                                            val event = withTimeoutOrNull(remaining) {
+                                                awaitPointerEvent()
+                                            } ?: break
+                                            val active = event.changes.filter { it.pressed }
+                                            if (event.changes.size > 1 || active.isEmpty()) {
+                                                released = true
+                                            } else {
+                                                val cur = active.first()
+                                                if ((cur.position - startPos).getDistance() > slop) {
+                                                    movedTooMuch = true
+                                                }
+                                            }
+                                        }
+                                        if (!released && !movedTooMuch) {
                                             val w = pageBoxSize.width.coerceAtLeast(1).toFloat()
                                             val h = pageBoxSize.height.coerceAtLeast(1).toFloat()
                                             currentLongPressCallback(
-                                                (pos.x / w).coerceIn(0f, 1f),
-                                                (pos.y / h).coerceIn(0f, 1f)
+                                                (startPos.x / w).coerceIn(0f, 1f),
+                                                (startPos.y / h).coerceIn(0f, 1f)
                                             )
+                                            do {
+                                                val e = awaitPointerEvent()
+                                                e.changes.forEach { it.consume() }
+                                            } while (e.changes.any { it.pressed })
                                         }
-                                    )
+                                    }
                                 }
                             } else Modifier
                         )
@@ -5528,19 +5415,15 @@ fun PdfPageItem(
                             val lineRects = mergeSelectedWordBoxesByLine(wordBoxes.subList(lo, hi + 1))
                             val isDarkPage = isNightMode || readingMode == ReaderReadingMode.NIGHT
                             val selectionBg = if (isDarkPage) {
-                                Color(0xFF3B82F6).copy(alpha = 0.36f)
+                                Color(0xFF389BFF).copy(alpha = 0.36f)
                             } else {
-                                // Sky-blue tint multiplied onto the page so black text stays 100% dark and crisp
-                                Color(0xFFCFE6FC)
+                                // Sky-blue tint multiplied onto the page so black text stays crisp and sharp
+                                Color(0xFFBADDFC)
                             }
-                            val selectionBlend = if (isDarkPage) {
-                                androidx.compose.ui.graphics.BlendMode.SrcOver
-                            } else {
-                                androidx.compose.ui.graphics.BlendMode.Multiply
-                            }
-                            val handleBlue = Color(0xFF2563EB)
-                            val padY = 2.5.dp.toPx()
-                            val padX = 1.5.dp.toPx()
+                            val selectionBlend = if (isDarkPage) BlendMode.SrcOver else BlendMode.Multiply
+                            val handleBlue = Color(0xFF2B8DF8)
+                            val padY = 1.8.dp.toPx()
+                            val padX = 1.dp.toPx()
 
                             lineRects.forEach { line ->
                                 val l = (line.normLeft * size.width - padX).coerceAtLeast(0f)
@@ -5560,68 +5443,30 @@ fun PdfPageItem(
 
                             val firstW = wordBoxes[lo]
                             val lastW = wordBoxes[hi]
-                            val handleR = 6.5.dp.toPx()
-                            val strokeW = 2.dp.toPx()
+                            val handleW = 13.5.dp.toPx()
+                            val handleH = 23.dp.toPx()
 
-                            // Start Handle: vertical stem + left-tilted teardrop bulb
-                            val startX = firstW.normLeft * size.width
-                            val startTop = (firstW.normTop * size.height - padY).coerceAtLeast(0f)
-                            val startBottom = (firstW.normBottom * size.height + padY).coerceAtMost(size.height)
-                            drawLine(
-                                color = handleBlue,
-                                start = Offset(startX, startTop),
-                                end = Offset(startX, startBottom),
-                                strokeWidth = strokeW
+                            val startX = (firstW.normLeft * size.width - padX).coerceAtLeast(0f)
+                            val startBottom = (lineRects.first().normBottom * size.height + padY).coerceAtMost(size.height)
+                            drawTextSelectionHandle(
+                                isStart = true,
+                                anchorX = startX,
+                                anchorBottom = startBottom,
+                                handleW = handleW,
+                                handleH = handleH,
+                                color = handleBlue
                             )
-                            val startCx = startX - handleR * 0.9f
-                            val startCy = startBottom + handleR * 1.1f
-                            val startDrop = ComposePath().apply {
-                                moveTo(startX, startBottom - 0.5f)
-                                lineTo(startX, startBottom + handleR * 1.1f)
-                                arcTo(
-                                    rect = androidx.compose.ui.geometry.Rect(
-                                        left = startCx - handleR,
-                                        top = startCy - handleR,
-                                        right = startCx + handleR,
-                                        bottom = startCy + handleR
-                                    ),
-                                    startAngleDegrees = 0f,
-                                    sweepAngleDegrees = 270f,
-                                    forceMoveTo = false
-                                )
-                                close()
-                            }
-                            drawPath(path = startDrop, color = handleBlue)
 
-                            // End Handle: vertical stem + right-tilted teardrop bulb
-                            val endX = lastW.normRight * size.width
-                            val endTop = (lastW.normTop * size.height - padY).coerceAtLeast(0f)
-                            val endBottom = (lastW.normBottom * size.height + padY).coerceAtMost(size.height)
-                            drawLine(
-                                color = handleBlue,
-                                start = Offset(endX, endTop),
-                                end = Offset(endX, endBottom),
-                                strokeWidth = strokeW
+                            val endX = (lastW.normRight * size.width + padX).coerceAtMost(size.width)
+                            val endBottom = (lineRects.last().normBottom * size.height + padY).coerceAtMost(size.height)
+                            drawTextSelectionHandle(
+                                isStart = false,
+                                anchorX = endX,
+                                anchorBottom = endBottom,
+                                handleW = handleW,
+                                handleH = handleH,
+                                color = handleBlue
                             )
-                            val endCx = endX + handleR * 0.9f
-                            val endCy = endBottom + handleR * 1.1f
-                            val endDrop = ComposePath().apply {
-                                moveTo(endX, endBottom - 0.5f)
-                                lineTo(endX + handleR * 0.9f, endBottom)
-                                arcTo(
-                                    rect = androidx.compose.ui.geometry.Rect(
-                                        left = endCx - handleR,
-                                        top = endCy - handleR,
-                                        right = endCx + handleR,
-                                        bottom = endCy + handleR
-                                    ),
-                                    startAngleDegrees = -90f,
-                                    sweepAngleDegrees = 270f,
-                                    forceMoveTo = false
-                                )
-                                close()
-                            }
-                            drawPath(path = endDrop, color = handleBlue)
                         }
                     }
                 }
@@ -5669,14 +5514,19 @@ fun PdfPageItem(
                 // Draggable Start & End Selection Handle Touch Targets
                 if (isSelectionActiveOnThisPage && selectedWordStart != null && selectedWordEnd != null && wordBoxes.isNotEmpty() && pageBoxSize.width > 1 && pageBoxSize.height > 1) {
                     val density = androidx.compose.ui.platform.LocalDensity.current
-                    val touchHalfPx = with(density) { 19.dp.roundToPx() }
+                    val touchHalfPx = with(density) { 20.dp.roundToPx() }
                     val lo = minOf(selectedWordStart, selectedWordEnd).coerceIn(0, wordBoxes.lastIndex)
                     val hi = maxOf(selectedWordStart, selectedWordEnd).coerceIn(0, wordBoxes.lastIndex)
                     val firstW = wordBoxes[lo]
                     val lastW = wordBoxes[hi]
+                    val selLineRects = mergeSelectedWordBoxesByLine(wordBoxes.subList(lo, hi + 1))
+                    val padY = with(density) { 1.8.dp.toPx() }
+                    val padX = with(density) { 1.dp.toPx() }
 
-                    val startHandleCenterX = firstW.normLeft * pageBoxSize.width - with(density) { 6.dp.toPx() }
-                    val startHandleCenterY = firstW.normBottom * pageBoxSize.height + with(density) { 8.dp.toPx() }
+                    val startAnchorX = (firstW.normLeft * pageBoxSize.width - padX).coerceAtLeast(0f)
+                    val startAnchorBottom = (selLineRects.first().normBottom * pageBoxSize.height + padY).coerceAtMost(pageBoxSize.height.toFloat())
+                    val startHandleCenterX = startAnchorX - with(density) { 6.75.dp.toPx() }
+                    val startHandleCenterY = startAnchorBottom + with(density) { 11.5.dp.toPx() }
                     val startOriginX by rememberUpdatedState(startHandleCenterX - touchHalfPx)
                     val startOriginY by rememberUpdatedState(startHandleCenterY - touchHalfPx)
                     val dragStartCb by rememberUpdatedState(onSelectionDragStartHandle)
@@ -5684,13 +5534,14 @@ fun PdfPageItem(
                     Box(
                         modifier = Modifier
                             .offset { IntOffset((startHandleCenterX - touchHalfPx).roundToInt(), (startHandleCenterY - touchHalfPx).roundToInt()) }
-                            .size(38.dp)
+                            .size(40.dp)
+                            .semantics { contentDescription = "Selection Start Handle" }
                             .pointerInput(pageIndex, wordBoxes.size) {
                                 detectDragGestures(
                                     onDrag = { change, _ ->
                                         change.consume()
-                                        val px = startOriginX + change.position.x + with(density) { 6.dp.toPx() }
-                                        val py = startOriginY + change.position.y - with(density) { 10.dp.toPx() }
+                                        val px = startOriginX + change.position.x + with(density) { 6.75.dp.toPx() }
+                                        val py = startOriginY + change.position.y - with(density) { 15.dp.toPx() }
                                         dragStartCb(
                                             (px / pageBoxSize.width.toFloat()).coerceIn(0f, 1f),
                                             (py / pageBoxSize.height.toFloat()).coerceIn(0f, 1f)
@@ -5700,8 +5551,10 @@ fun PdfPageItem(
                             }
                     )
 
-                    val endHandleCenterX = lastW.normRight * pageBoxSize.width + with(density) { 6.dp.toPx() }
-                    val endHandleCenterY = lastW.normBottom * pageBoxSize.height + with(density) { 8.dp.toPx() }
+                    val endAnchorX = (lastW.normRight * pageBoxSize.width + padX).coerceAtMost(pageBoxSize.width.toFloat())
+                    val endAnchorBottom = (selLineRects.last().normBottom * pageBoxSize.height + padY).coerceAtMost(pageBoxSize.height.toFloat())
+                    val endHandleCenterX = endAnchorX + with(density) { 6.75.dp.toPx() }
+                    val endHandleCenterY = endAnchorBottom + with(density) { 11.5.dp.toPx() }
                     val endOriginX by rememberUpdatedState(endHandleCenterX - touchHalfPx)
                     val endOriginY by rememberUpdatedState(endHandleCenterY - touchHalfPx)
                     val dragEndCb by rememberUpdatedState(onSelectionDragEndHandle)
@@ -5709,13 +5562,14 @@ fun PdfPageItem(
                     Box(
                         modifier = Modifier
                             .offset { IntOffset((endHandleCenterX - touchHalfPx).roundToInt(), (endHandleCenterY - touchHalfPx).roundToInt()) }
-                            .size(38.dp)
+                            .size(40.dp)
+                            .semantics { contentDescription = "Selection End Handle" }
                             .pointerInput(pageIndex, wordBoxes.size) {
                                 detectDragGestures(
                                     onDrag = { change, _ ->
                                         change.consume()
-                                        val px = endOriginX + change.position.x - with(density) { 6.dp.toPx() }
-                                        val py = endOriginY + change.position.y - with(density) { 10.dp.toPx() }
+                                        val px = endOriginX + change.position.x - with(density) { 6.75.dp.toPx() }
+                                        val py = endOriginY + change.position.y - with(density) { 15.dp.toPx() }
                                         dragEndCb(
                                             (px / pageBoxSize.width.toFloat()).coerceIn(0f, 1f),
                                             (py / pageBoxSize.height.toFloat()).coerceIn(0f, 1f)
@@ -5827,6 +5681,561 @@ fun PdfPageItem(
                             .background(Color.White.copy(alpha = 0.85f), RoundedCornerShape(8.dp))
                             .border(1.dp, Color(0xFF003366), RoundedCornerShape(8.dp))
                             .padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            // Bottom-left per-page number badge (only shown during page motion / scroll or active scrubbing; auto-hides when idle)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showPageNumberBadge,
+                enter = fadeIn(animationSpec = androidx.compose.animation.core.tween(140)),
+                exit = fadeOut(animationSpec = androidx.compose.animation.core.tween(180)),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 6.dp, bottom = 6.dp)
+            ) {
+                Surface(
+                    color = Color(0xFF45464A).copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(3.dp),
+                    modifier = if (onPageNumberClick != null) {
+                        Modifier.clickable(onClick = onPageNumberClick)
+                    } else {
+                        Modifier
+                    }
+                ) {
+                    Text(
+                        text = "${pageIndex + 1}",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                        fontWeight = FontWeight.Medium,
+                        softWrap = false,
+                        maxLines = 1,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 22.dp)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private data class PdfSheetOptionEntry(
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val label: String,
+    val isDestructive: Boolean = false,
+    val isActiveAccent: Boolean = false,
+    val onClick: () -> Unit,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PdfMoreOptionsSheet(
+    fileName: String,
+    pageCount: Int,
+    currentPageIndex: Int,
+    isDrawMode: Boolean,
+    isBookMode: Boolean,
+    isHorizontalScroll: Boolean,
+    fitToScreen: Boolean,
+    viewRotation: Int,
+    bookmarkedCount: Int,
+    hasPageTools: Boolean,
+    isEncryptedOrUnlocked: Boolean,
+    onDismiss: () -> Unit,
+    onJumpToPageIndex: (Int) -> Unit,
+    onFileInfo: () -> Unit,
+    onRename: () -> Unit,
+    onShare: () -> Unit,
+    onToggleAnnotate: () -> Unit,
+    onFindInFile: () -> Unit,
+    onOpenWith: () -> Unit,
+    onSave: () -> Unit,
+    onSaveAs: () -> Unit,
+    onPrint: () -> Unit,
+    onGoToPage: () -> Unit,
+    onDelete: () -> Unit,
+    onSaveAsImages: () -> Unit,
+    onPasswordAction: () -> Unit,
+    onToggleBookMode: () -> Unit,
+    onToggleScrollDirection: () -> Unit,
+    onToggleFitToScreen: () -> Unit,
+    onRotateView: () -> Unit,
+    onEditSign: () -> Unit,
+    onPageTools: () -> Unit,
+    onCompressPdf: () -> Unit,
+    onSelectCopyText: () -> Unit,
+    onShowBookmarks: () -> Unit,
+) {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val sheetBg = if (isDark) Color(0xFF1F2023) else Color(0xFFFFFFFF)
+    val cardBg = if (isDark) Color(0xFF2E2F33) else Color(0xFFF3F4F6)
+    val primaryText = if (isDark) Color(0xFFF3F4F6) else Color(0xFF111827)
+    val secondaryText = if (isDark) Color(0xFFA0A4AB) else Color(0xFF6B7280)
+    val iconTint = if (isDark) Color(0xFFE5E7EB) else Color(0xFF2D3138)
+    val dividerColor = if (isDark) Color(0xFF3E4046) else Color(0xFFE5E7EB)
+    val closeBtnBg = if (isDark) Color(0xFF4B4D52) else Color(0xFFEAECEF)
+    val dangerColor = if (isDark) Color(0xFFEF5350) else Color(0xFFD32F2F)
+    val activeAccent = Color(0xFFF05252)
+    val maxSheetHeightDp = (LocalConfiguration.current.screenHeightDp * 0.84f).dp
+    var dragDismissOffsetPx by remember { mutableFloatStateOf(0f) }
+
+    Surface(
+        color = sheetBg,
+        contentColor = primaryText,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        shadowElevation = 18.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .offset { IntOffset(0, dragDismissOffsetPx.roundToInt().coerceAtLeast(0)) }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxSheetHeightDp)
+                .navigationBarsPadding()
+        ) {
+            // Sticky Header Row: PDF Icon + File Name + Pages + Close Circle (supports swipe-down dismiss)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(onDismiss) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (dragDismissOffsetPx > 140f) {
+                                    onDismiss()
+                                }
+                                dragDismissOffsetPx = 0f
+                            },
+                            onDragCancel = { dragDismissOffsetPx = 0f },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                dragDismissOffsetPx = (dragDismissOffsetPx + dragAmount).coerceAtLeast(0f)
+                            }
+                        )
+                    }
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Image(
+                    painter = androidx.compose.ui.res.painterResource(id = com.apusapp.R.drawable.ic_pdf_doc),
+                    contentDescription = "PDF",
+                    modifier = Modifier.size(38.dp),
+                    contentScale = ContentScale.Fit
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = fileName,
+                        color = primaryText,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (pageCount > 0) {
+                        Spacer(modifier = Modifier.height(1.dp))
+                        Text(
+                            text = "Pages: $pageCount",
+                            color = secondaryText,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Surface(
+                    onClick = onDismiss,
+                    shape = CircleShape,
+                    color = closeBtnBg,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = primaryText,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            // Scrollable Grouped Cards Body
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Top 4 Quick-Action Square Tiles
+                val quickTiles = buildList {
+                    add(
+                        PdfSheetOptionEntry(
+                            icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                            label = "Open with",
+                            onClick = onOpenWith
+                        )
+                    )
+                    add(
+                        PdfSheetOptionEntry(
+                            icon = Icons.Outlined.Info,
+                            label = "File info",
+                            onClick = onFileInfo
+                        )
+                    )
+                    add(
+                        PdfSheetOptionEntry(
+                            icon = Icons.Outlined.Search,
+                            label = "Find in file",
+                            onClick = onFindInFile
+                        )
+                    )
+                    add(
+                        PdfSheetOptionEntry(
+                            icon = Icons.Outlined.Share,
+                            label = "Share",
+                            onClick = onShare
+                        )
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    quickTiles.forEach { tile ->
+                        Surface(
+                            onClick = {
+                                onDismiss()
+                                tile.onClick()
+                            },
+                            color = cardBg,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(90.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = tile.icon,
+                                    contentDescription = null,
+                                    tint = if (tile.isActiveAccent) activeAccent else iconTint,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(modifier = Modifier.height(7.dp))
+                                Text(
+                                    text = tile.label,
+                                    color = if (tile.isActiveAccent) activeAccent else primaryText,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Reading Progress Bar Card
+                if (pageCount > 0) {
+                    PdfSheetReadingProgressCard(
+                        pageCount = pageCount,
+                        currentPageIndex = currentPageIndex,
+                        cardBg = cardBg,
+                        subtitleColor = secondaryText,
+                        inactiveTrackColor = if (isDark) Color(0xFF4A4C52) else Color(0xFFE0E2E7),
+                        accentColor = activeAccent,
+                        onJumpToPageIndex = onJumpToPageIndex
+                    )
+                }
+
+                // Group 1: File Actions
+                PdfSheetOptionCard(
+                    entries = listOf(
+                        PdfSheetOptionEntry(Icons.Outlined.Save, "Save", onClick = onSave),
+                        PdfSheetOptionEntry(Icons.Outlined.SaveAs, "Save as", onClick = onSaveAs),
+                        PdfSheetOptionEntry(Icons.Outlined.Print, "Print", onClick = onPrint),
+                        PdfSheetOptionEntry(Icons.Outlined.EditNote, "Rename", onClick = onRename),
+                        PdfSheetOptionEntry(
+                            icon = if (isDrawMode) Icons.Default.Edit else Icons.Outlined.Edit,
+                            label = if (isDrawMode) "Annotate (Exit)" else "Annotate",
+                            isActiveAccent = isDrawMode,
+                            onClick = onToggleAnnotate
+                        ),
+                        PdfSheetOptionEntry(Icons.Outlined.Image, "Save as Images", onClick = onSaveAsImages),
+                    ),
+                    cardBg = cardBg,
+                    primaryText = primaryText,
+                    iconTint = iconTint,
+                    dividerColor = dividerColor,
+                    dangerColor = dangerColor,
+                    onDismiss = onDismiss
+                )
+
+                // Group 2: Navigation, Search, Bookmarks & Security Tools
+                val group2 = buildList {
+                    add(PdfSheetOptionEntry(Icons.Outlined.TurnRight, "Go To Page", onClick = onGoToPage))
+                    add(PdfSheetOptionEntry(Icons.Outlined.Draw, "Edit / Sign", onClick = onEditSign))
+                    add(PdfSheetOptionEntry(Icons.Outlined.ContentCopy, "Select & Copy Text", onClick = onSelectCopyText))
+                    add(PdfSheetOptionEntry(Icons.Outlined.Bookmark, "Bookmarked Pages ($bookmarkedCount)", onClick = onShowBookmarks))
+                    if (hasPageTools) {
+                        add(PdfSheetOptionEntry(Icons.Outlined.DashboardCustomize, "Page Tools (Organize / Split)", onClick = onPageTools))
+                        add(PdfSheetOptionEntry(Icons.Outlined.Compress, "Compress PDF", onClick = onCompressPdf))
+                        add(
+                            PdfSheetOptionEntry(
+                                icon = if (isEncryptedOrUnlocked) com.apusapp.ui.components.ApusIcons.LockOpen else Icons.Outlined.Lock,
+                                label = if (isEncryptedOrUnlocked) "Remove Password" else "Add Password",
+                                onClick = onPasswordAction
+                            )
+                        )
+                    }
+                }
+                PdfSheetOptionCard(
+                    entries = group2,
+                    cardBg = cardBg,
+                    primaryText = primaryText,
+                    iconTint = iconTint,
+                    dividerColor = dividerColor,
+                    dangerColor = dangerColor,
+                    onDismiss = onDismiss
+                )
+
+                // Group 3: Reading View & Layout Options
+                PdfSheetOptionCard(
+                    entries = listOf(
+                        PdfSheetOptionEntry(
+                            icon = if (isBookMode) Icons.Outlined.ViewStream else Icons.Outlined.AutoStories,
+                            label = if (isBookMode) "Mode: Continuous Scroll" else "Mode: Book Flip View",
+                            onClick = onToggleBookMode
+                        ),
+                        PdfSheetOptionEntry(
+                            icon = if (isHorizontalScroll) Icons.Outlined.SwapVert else Icons.Outlined.SwapHoriz,
+                            label = if (isHorizontalScroll) "Scroll: Vertical" else "Scroll: Horizontal",
+                            onClick = onToggleScrollDirection
+                        ),
+                        PdfSheetOptionEntry(
+                            icon = if (fitToScreen) Icons.Outlined.FitScreen else Icons.Outlined.AspectRatio,
+                            label = if (fitToScreen) "Page Fit: Fit Screen" else "Page Fit: Fit Width",
+                            onClick = onToggleFitToScreen
+                        ),
+                        PdfSheetOptionEntry(
+                            icon = Icons.AutoMirrored.Outlined.RotateRight,
+                            label = "Rotate View (${(viewRotation + 90) % 360}°)",
+                            onClick = onRotateView
+                        ),
+                    ),
+                    cardBg = cardBg,
+                    primaryText = primaryText,
+                    iconTint = iconTint,
+                    dividerColor = dividerColor,
+                    dangerColor = dangerColor,
+                    onDismiss = onDismiss
+                )
+
+                // Group 4: Delete Action Card
+                PdfSheetOptionCard(
+                    entries = listOf(
+                        PdfSheetOptionEntry(
+                            icon = com.apusapp.ui.components.ApusIcons.Delete,
+                            label = "Delete",
+                            isDestructive = true,
+                            onClick = onDelete
+                        )
+                    ),
+                    cardBg = cardBg,
+                    primaryText = primaryText,
+                    iconTint = iconTint,
+                    dividerColor = dividerColor,
+                    dangerColor = dangerColor,
+                    onDismiss = onDismiss
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfSheetReadingProgressCard(
+    pageCount: Int,
+    currentPageIndex: Int,
+    cardBg: Color,
+    subtitleColor: Color,
+    inactiveTrackColor: Color,
+    accentColor: Color,
+    onJumpToPageIndex: (Int) -> Unit,
+) {
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember(currentPageIndex, pageCount) {
+        mutableFloatStateOf(
+            if (pageCount <= 1) 0f else (currentPageIndex.toFloat() / (pageCount - 1).toFloat()).coerceIn(0f, 1f)
+        )
+    }
+    var trackWidthPx by remember { mutableIntStateOf(1) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val thumbDiameterDp = 20.dp
+    val thumbDiameterPx = with(density) { thumbDiameterDp.toPx() }
+    val displayPage = if (pageCount <= 1) 1 else (dragFraction * (pageCount - 1)).roundToInt().coerceIn(0, pageCount - 1) + 1
+
+    Surface(
+        color = cardBg,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Text(
+                text = "Reading progress ($displayPage/$pageCount)",
+                color = subtitleColor,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Normal
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
+                    .pointerInput(pageCount) {
+                        detectTapGestures { offset ->
+                            if (pageCount <= 1) return@detectTapGestures
+                            val usable = (size.width - thumbDiameterPx).coerceAtLeast(1f)
+                            val frac = ((offset.x - thumbDiameterPx / 2f) / usable).coerceIn(0f, 1f)
+                            dragFraction = frac
+                            val targetIdx = (frac * (pageCount - 1)).roundToInt().coerceIn(0, pageCount - 1)
+                            onJumpToPageIndex(targetIdx)
+                        }
+                    }
+                    .pointerInput(pageCount) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { startOffset ->
+                                isDragging = true
+                                if (pageCount > 1) {
+                                    val usable = (size.width - thumbDiameterPx).coerceAtLeast(1f)
+                                    dragFraction = ((startOffset.x - thumbDiameterPx / 2f) / usable).coerceIn(0f, 1f)
+                                }
+                            },
+                            onDragEnd = {
+                                if (pageCount > 1) {
+                                    val targetIdx = (dragFraction * (pageCount - 1)).roundToInt().coerceIn(0, pageCount - 1)
+                                    onJumpToPageIndex(targetIdx)
+                                }
+                                isDragging = false
+                            },
+                            onDragCancel = { isDragging = false },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                if (pageCount > 1) {
+                                    val usable = (size.width - thumbDiameterPx).coerceAtLeast(1f)
+                                    dragFraction = ((change.position.x - thumbDiameterPx / 2f) / usable).coerceIn(0f, 1f)
+                                }
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(inactiveTrackColor)
+                ) {
+                    val activeFraction = if (isDragging || pageCount > 1) dragFraction else 0f
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(activeFraction.coerceIn(0f, 1f))
+                            .fillMaxHeight()
+                            .background(accentColor)
+                    )
+                }
+                val usablePx = (trackWidthPx.toFloat() - thumbDiameterPx).coerceAtLeast(0f)
+                val thumbX = (usablePx * dragFraction.coerceIn(0f, 1f)).roundToInt()
+                Surface(
+                    color = Color.White,
+                    shape = CircleShape,
+                    border = BorderStroke(3.5.dp, accentColor),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .offset { IntOffset(thumbX, 0) }
+                        .size(thumbDiameterDp)
+                ) {}
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfSheetOptionCard(
+    entries: List<PdfSheetOptionEntry>,
+    cardBg: Color,
+    primaryText: Color,
+    iconTint: Color,
+    dividerColor: Color,
+    dangerColor: Color,
+    activeAccent: Color = Color(0xFFF05252),
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        color = cardBg,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            entries.forEachIndexed { index, entry ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onDismiss()
+                            entry.onClick()
+                        }
+                        .padding(horizontal = 18.dp, vertical = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = entry.icon,
+                        contentDescription = null,
+                        tint = when {
+                            entry.isDestructive -> dangerColor
+                            entry.isActiveAccent -> activeAccent
+                            else -> iconTint
+                        },
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Text(
+                        text = entry.label,
+                        color = when {
+                            entry.isDestructive -> dangerColor
+                            entry.isActiveAccent -> activeAccent
+                            else -> primaryText
+                        },
+                        fontSize = 15.5.sp,
+                        fontWeight = if (entry.isActiveAccent) FontWeight.Medium else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (index < entries.lastIndex) {
+                    HorizontalDivider(
+                        thickness = 0.6.dp,
+                        color = dividerColor,
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }
             }
@@ -6470,4 +6879,90 @@ private fun PdfThumbnailItem(
             color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
+}
+
+@Composable
+private fun ReaderTopPillIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    tint: Color,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.size(38.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (enabled) tint else tint.copy(alpha = 0.35f),
+            modifier = Modifier.size(21.dp)
+        )
+    }
+}
+
+@Composable
+private fun ReaderBottomBarButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(21.dp)
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+private fun DrawScope.drawTextSelectionHandle(
+    isStart: Boolean,
+    anchorX: Float,
+    anchorBottom: Float,
+    handleW: Float,
+    handleH: Float,
+    color: Color,
+) {
+    val chamferH = handleH * 0.42f
+    val cornerR = (handleW * 0.32f).coerceAtMost(handleH * 0.25f)
+    val outerX = if (isStart) anchorX - handleW else anchorX + handleW
+    val rCornerX = if (isStart) outerX + cornerR else outerX - cornerR
+    val path = ComposePath().apply {
+        moveTo(anchorX, anchorBottom)
+        lineTo(anchorX, anchorBottom + handleH)
+        lineTo(rCornerX, anchorBottom + handleH)
+        quadraticBezierTo(
+            outerX,
+            anchorBottom + handleH,
+            outerX,
+            anchorBottom + handleH - cornerR
+        )
+        lineTo(outerX, anchorBottom + chamferH)
+        close()
+    }
+    drawPath(path = path, color = color)
 }

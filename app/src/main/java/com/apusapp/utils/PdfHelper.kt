@@ -35,11 +35,7 @@ enum class PdfListFilter(val title: String) {
     PDF_ONLY("PDF"),
     WORD("DOC"),
     EXCEL("XLS"),
-    PPT("PPT"),
-    SCANNED("Scanned"),
-    MERGED("Merged"),
-    COMPRESSED("Compressed"),
-    PROTECTED("Protected")
+    PPT("PPT")
 }
 
 enum class PdfSortOption(val title: String) {

@@ -93,7 +93,7 @@ object AppStrings {
             "no_recent_documents" to "No Recent Documents",
             "no_recent_desc" to "Documents you open will appear here. Browse All Files or scan a document to get started.",
             "browse_all_files" to "Browse All Files",
-            "remove_from_recent" to "Remove from Recent",
+            "remove_from_recent" to "Remove from recent",
             "clear_recent" to "Clear",
             "clear_recent_title" to "Clear Recent Files?",
             "clear_recent_desc" to "This will clear your recent files history. Your files on device storage will not be deleted.",

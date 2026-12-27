@@ -1239,25 +1239,10 @@ fun WordViewerScreen(
     }
 
     if (showDocInfoDialog) {
-        val df = DecimalFormat("#,##0.#")
-        val kb = activeFile.length() / 1024.0
-        val sizeStr = if (kb >= 1024.0) "${df.format(kb / 1024.0)} MB" else "${df.format(kb)} KB"
-        val dateStr = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(activeFile.lastModified()))
-        AlertDialog(
-            onDismissRequest = { showDocInfoDialog = false },
-            title = { Text("File Information") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Name: ${activeFile.name}")
-                    Text("Format: ${if (docModel?.isLegacyDoc == true) "Microsoft Word 97-2003 (.doc)" else "Word Document (.docx)"}")
-                    Text("Size: $sizeStr")
-                    Text("Modified: $dateStr")
-                    Text("Location: ${activeFile.parent ?: ""}")
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showDocInfoDialog = false }) { Text("Close") }
-            }
+        com.apusapp.ui.components.DocumentInfoDialog(
+            file = activeFile,
+            typeOverride = if (docModel?.isLegacyDoc == true) "doc" else activeFile.extension.lowercase().ifBlank { "docx" },
+            onDismiss = { showDocInfoDialog = false }
         )
     }
 

@@ -83,39 +83,6 @@ class PdfViewModel(
     private val _selectedFolderKey = MutableStateFlow<String?>(null)
     val selectedFolderKey: StateFlow<String?> = _selectedFolderKey.asStateFlow()
 
-    private val _protectedPaths = MutableStateFlow<Set<String>>(emptySet())
-
-    init {
-        viewModelScope.launch(Dispatchers.IO) {
-            _allFiles.collect { files ->
-                val detected = HashSet<String>()
-                for (item in files) {
-                    if (item.fileType == "PDF" && isPdfEncryptedQuick(File(item.path))) {
-                        detected.add(item.path)
-                    }
-                }
-                _protectedPaths.value = detected
-            }
-        }
-    }
-
-    private fun isPdfEncryptedQuick(file: File): Boolean {
-        if (!file.exists() || !file.isFile || file.length() < 16L) return false
-        return try {
-            java.io.RandomAccessFile(file, "r").use { raf ->
-                val len = raf.length()
-                val tailSize = minOf(len, 8192L).toInt()
-                raf.seek(len - tailSize)
-                val buf = ByteArray(tailSize)
-                raf.readFully(buf)
-                val tail = String(buf, Charsets.ISO_8859_1)
-                tail.contains("/Encrypt")
-            }
-        } catch (_: Exception) {
-            false
-        }
-    }
-
     private val _excludedFolders = MutableStateFlow<Set<String>>(emptySet())
     val excludedFolders: StateFlow<Set<String>> = _excludedFolders.asStateFlow()
 
@@ -199,8 +166,8 @@ class PdfViewModel(
     val displayFiles: StateFlow<List<PdfFileItem>> = combine(
         combine(_allFiles, _recentlyOpened, _searchQuery) { all, recent, query -> Triple(all, recent, query) },
         combine(_homeSubSection, _activeFilter, combine(_sortOption, _recentSortOption) { s, r -> s to r }) { section, filter, sorts -> Triple(section, filter, sorts) },
-        combine(_selectedFolderKey, _protectedPaths) { folderKey, protected -> folderKey to protected }
-    ) { (all, recent, query), (section, filter, sorts), (folderKey, protectedPaths) ->
+        _selectedFolderKey
+    ) { (all, recent, query), (section, filter, sorts), folderKey ->
         val (sort, recentSort) = sorts
         var list = when (section) {
             HomeSubSection.RECENT -> recent
@@ -217,7 +184,7 @@ class PdfViewModel(
             list = list.filter { it.name.contains(query.trim(), ignoreCase = true) }
         }
 
-        // 2. Active Filter Chip (All, Scanned, Merged, Compressed, Protected) - All Files only
+        // 2. Active Filter Chip (All, PDF, DOC, XLS, PPT) - All Files only
         if (section == HomeSubSection.ALL_FILES) {
             list = when (filter) {
                 PdfListFilter.ALL -> list
@@ -225,30 +192,6 @@ class PdfViewModel(
                 PdfListFilter.WORD -> list.filter { it.isWordDocument }
                 PdfListFilter.EXCEL -> list.filter { it.isExcelDocument }
                 PdfListFilter.PPT -> list.filter { it.isPowerPoint }
-                PdfListFilter.SCANNED -> list.filter {
-                    it.name.contains("Scan", ignoreCase = true) ||
-                        it.name.contains("Scanned", ignoreCase = true) ||
-                        it.path.contains("/Scanned", ignoreCase = true) ||
-                        it.path.contains("\\Scanned", ignoreCase = true)
-                }
-                PdfListFilter.MERGED -> list.filter {
-                    it.name.contains("Merge", ignoreCase = true) ||
-                        it.name.contains("Merged", ignoreCase = true) ||
-                        it.path.contains("/Merged", ignoreCase = true) ||
-                        it.path.contains("\\Merged", ignoreCase = true)
-                }
-                PdfListFilter.COMPRESSED -> list.filter {
-                    it.name.contains("Compress", ignoreCase = true) ||
-                        it.name.contains("Compressed", ignoreCase = true) ||
-                        it.path.contains("/Compressed", ignoreCase = true) ||
-                        it.path.contains("\\Compressed", ignoreCase = true)
-                }
-                PdfListFilter.PROTECTED -> list.filter {
-                    it.path in protectedPaths ||
-                        it.name.contains("Protect", ignoreCase = true) ||
-                        it.name.contains("Protected", ignoreCase = true) ||
-                        it.name.contains("Encrypted", ignoreCase = true)
-                }
             }
         }
 

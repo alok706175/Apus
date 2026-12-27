@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontFamily
@@ -28,116 +29,52 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Compact Vivo DocMaster-inspired floating text selection toolbar (2 rows x 3 columns).
+ * Compact floating text selection toolbar showing the single "Copy" action.
  */
 @Composable
 fun PdfTextSelectionToolbar(
     onCopy: () -> Unit,
-    onHighlight: () -> Unit,
-    onUnderline: () -> Unit,
-    onStrikethrough: () -> Unit,
-    onBold: () -> Unit,
-    onFontStyle: () -> Unit,
     onSizeMeasured: (IntSize) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val containerColor = if (isDark) Color(0xFF242529) else Color.White
+    val contentColor = if (isDark) Color(0xFFF3F4F6) else Color(0xFF1F2329)
+    val borderColor = if (isDark) Color.White.copy(alpha = 0.10f) else Color(0xFFE5E7EB)
+
     Surface(
         modifier = modifier
-            .widthIn(min = 246.dp, max = 304.dp)
             .onSizeChanged(onSizeMeasured),
-        shape = RoundedCornerShape(16.dp),
-        color = Color.White,
+        shape = RoundedCornerShape(22.dp),
+        color = containerColor,
         shadowElevation = 10.dp,
         tonalElevation = 0.dp,
-        border = BorderStroke(0.75.dp, Color(0xFFE5E7EB))
+        border = BorderStroke(0.75.dp, borderColor)
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(22.dp))
+                .clickable(onClick = onCopy)
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                ToolbarGridAction(
-                    icon = Icons.Outlined.ContentCopy,
-                    label = "Copy",
-                    onClick = onCopy,
-                    modifier = Modifier.weight(1f)
-                )
-                ToolbarGridAction(
-                    icon = Icons.Outlined.BorderColor,
-                    label = "Highlight",
-                    accentTint = Color(0xFFD97706),
-                    onClick = onHighlight,
-                    modifier = Modifier.weight(1f)
-                )
-                ToolbarGridAction(
-                    icon = Icons.Outlined.FormatUnderlined,
-                    label = "Underline",
-                    onClick = onUnderline,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                ToolbarGridAction(
-                    icon = Icons.Outlined.FormatStrikethrough,
-                    label = "Strikethrough",
-                    onClick = onStrikethrough,
-                    modifier = Modifier.weight(1f)
-                )
-                ToolbarGridAction(
-                    icon = Icons.Outlined.FormatBold,
-                    label = "Bold",
-                    onClick = onBold,
-                    modifier = Modifier.weight(1f)
-                )
-                ToolbarGridAction(
-                    icon = Icons.Outlined.TextFormat,
-                    label = "Font Style",
-                    onClick = onFontStyle,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            Icon(
+                imageVector = Icons.Outlined.ContentCopy,
+                contentDescription = "Copy",
+                tint = contentColor,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "Copy",
+                color = contentColor,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-    }
-}
-
-@Composable
-private fun ToolbarGridAction(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    accentTint: Color = Color(0xFF1F2937)
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 7.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = accentTint,
-            modifier = Modifier.size(19.dp)
-        )
-        Text(
-            text = label,
-            color = Color(0xFF1F2937),
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 

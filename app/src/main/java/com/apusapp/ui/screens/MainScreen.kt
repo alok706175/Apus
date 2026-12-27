@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -55,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -1411,6 +1414,11 @@ fun MainScreen(
         bottomBar = {
             val showSelectionBar = selectionBottomActive &&
                 (selectedTab == NavTab.Home || selectedTab == NavTab.AllFiles)
+            LaunchedEffect(showSelectionBar) {
+                if (!showSelectionBar) {
+                    showBottomSelectionMoreMenu = false
+                }
+            }
             AnimatedContent(
                 targetState = showSelectionBar,
                 transitionSpec = {
@@ -1435,7 +1443,7 @@ fun MainScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .navigationBarsPadding()
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 SelectionBottomBarAction(
@@ -1498,7 +1506,7 @@ fun MainScreen(
                                         icon = Icons.Default.MoreVert,
                                         label = "More",
                                         enabled = true,
-                                        onClick = { showBottomSelectionMoreMenu = true },
+                                        onClick = { showBottomSelectionMoreMenu = !showBottomSelectionMoreMenu },
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                     if (singleItem != null) {
@@ -1538,6 +1546,7 @@ fun MainScreen(
                                                     selectionClearTrigger++
                                                 }
                                             } else null,
+                                            removeFromRecentLabel = languageViewModel.getString("remove_from_recent"),
                                             flattenMoreTools = true
                                         )
                                     } else {
@@ -1732,6 +1741,7 @@ fun MainScreen(
                             selectAllSignal = selectionSelectAllTrigger,
                             batchDeleteSignal = selectionBatchDeleteTrigger,
                             batchVaultSignal = selectionBatchVaultTrigger,
+                            isSelectionMoreMenuOpen = showBottomSelectionMoreMenu,
                             onSelectionChanged = { active, items, allSelected ->
                                 selectionBottomActive = active
                                 selectedFileItems = items
@@ -2223,12 +2233,13 @@ fun MainScreen(
 
 
     if (fileForDetails != null) {
-        PdfDetailsDialog(
-            fileItem = fileForDetails!!,
-            onDismiss = { fileForDetails = null },
-            onMetadataUpdated = {
-                viewModel.loadAllFiles(context, forceRefresh = true)
-            }
+        val detailsItem = fileForDetails!!
+        com.apusapp.ui.components.DocumentInfoDialog(
+            file = File(detailsItem.path),
+            typeOverride = detailsItem.fileType.takeIf { it.isNotBlank() }?.lowercase(),
+            modifiedTimestampMillis = detailsItem.dateModified,
+            sizeBytes = detailsItem.size,
+            onDismiss = { fileForDetails = null }
         )
     }
 
@@ -2465,15 +2476,16 @@ fun HomeDashboardContent(
     selectAllSignal: Int = 0,
     batchDeleteSignal: Int = 0,
     batchVaultSignal: Int = 0,
+    isSelectionMoreMenuOpen: Boolean = false,
     onSelectionChanged: (Boolean, List<PdfFileItem>, Boolean) -> Unit = { _, _, _ -> },
 ) {
     val pullToRefreshState = rememberPullToRefreshState()
     var showRefreshSucceeded by remember { mutableStateOf(false) }
     val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
     val gridColumns = when {
-        screenWidthDp >= 840 -> 4
-        screenWidthDp >= 600 -> 3
-        else -> 2
+        screenWidthDp >= 1000 -> 5
+        screenWidthDp >= 600 -> 4
+        else -> 3
     }
     val chunkedGridFiles = remember(displayFiles, gridColumns) { displayFiles.chunked(gridColumns) }
     val isCurrentSectionLoading = (homeSubSection == HomeSubSection.RECENT && isRecentLoading) ||
@@ -2486,7 +2498,7 @@ fun HomeDashboardContent(
     var showBatchVaultMandatoryPinDialog by remember { mutableStateOf(false) }
     var showSelectionMoreMenu by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = isMultiSelectMode) {
+    BackHandler(enabled = isMultiSelectMode && !isSelectionMoreMenuOpen) {
         isMultiSelectMode = false
         selectedPaths = emptySet()
     }
@@ -2564,35 +2576,19 @@ fun HomeDashboardContent(
     }
 
     if (showBatchDeleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { showBatchDeleteConfirm = false },
-            title = {
-                Text(
-                    text = "${languageViewModel.getString("move_to_bin_prefix")} ${selectedPaths.size} ${languageViewModel.getString("move_to_bin_title")}",
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Text(languageViewModel.getString("move_to_bin_desc"))
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val filesToDelete = displayFiles.filter { it.path in selectedPaths }.map { File(it.path) }
-                        showBatchDeleteConfirm = false
-                        isMultiSelectMode = false
-                        selectedPaths = emptySet()
-                        onBatchDelete(filesToDelete)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text(languageViewModel.getString("btn_move_to_bin"))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBatchDeleteConfirm = false }) {
-                    Text(languageViewModel.getString("btn_cancel"))
-                }
+        com.apusapp.ui.components.MoveToRecycleBinDialog(
+            title = "${languageViewModel.getString("move_to_bin_prefix")} ${selectedPaths.size} ${languageViewModel.getString("move_to_bin_title")}",
+            itemCount = selectedPaths.size,
+            description = languageViewModel.getString("move_to_bin_desc"),
+            confirmText = languageViewModel.getString("btn_move_to_bin"),
+            cancelText = languageViewModel.getString("btn_cancel"),
+            onDismiss = { showBatchDeleteConfirm = false },
+            onConfirm = {
+                val filesToDelete = displayFiles.filter { it.path in selectedPaths }.map { File(it.path) }
+                showBatchDeleteConfirm = false
+                isMultiSelectMode = false
+                selectedPaths = emptySet()
+                onBatchDelete(filesToDelete)
             }
         )
     }
@@ -2696,7 +2692,7 @@ fun HomeDashboardContent(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 2.dp)
             ) {
                 AnimatedContent(
                     targetState = isMultiSelectMode,
@@ -2853,6 +2849,7 @@ fun HomeDashboardContent(
                                         }
                                     }
 
+                                    CompositionLocalProvider(LocalMinimumInteractiveComponentEnforcement provides false) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2860,35 +2857,59 @@ fun HomeDashboardContent(
                                         if (homeSubSection == HomeSubSection.ALL_FILES) {
                                             TactileIconButton(
                                                 onClick = onOpenTrash,
-                                                size = 40.dp,
-                                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                                size = 36.dp,
+                                                containerColor = Color.Transparent
                                             ) {
-                                                Icon(
-                                                    painter = painterResource(id = R.drawable.ic_trash_bin),
-                                                    contentDescription = "Recycle Bin",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(32.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(
+                                                            Brush.linearGradient(
+                                                                listOf(Color(0xFFFF6B4A), Color(0xFFE11D48))
+                                                            )
+                                                        ),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = com.apusapp.ui.components.ApusIcons.Delete,
+                                                        contentDescription = "Recycle Bin",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(17.dp)
+                                                    )
+                                                }
                                             }
 
                                             TactileIconButton(
                                                 onClick = onOpenVault,
-                                                size = 40.dp,
-                                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                                size = 36.dp,
+                                                containerColor = Color.Transparent
                                             ) {
-                                                Icon(
-                                                    imageVector = com.apusapp.ui.components.ApusIcons.PrivateVault,
-                                                    contentDescription = "Private Vault",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(32.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(
+                                                            Brush.linearGradient(
+                                                                listOf(Color(0xFFFF6B4A), Color(0xFFE11D48))
+                                                            )
+                                                        ),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = com.apusapp.ui.components.ApusIcons.PrivateVault,
+                                                        contentDescription = "Private Vault",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
                                             }
                                         }
 
                                         TactileIconButton(
                                             onClick = { isSearchFieldOpen = true },
-                                            size = 40.dp,
-                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                            size = 36.dp,
+                                            containerColor = Color.Transparent
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Outlined.Search,
@@ -2897,6 +2918,7 @@ fun HomeDashboardContent(
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         }
+                                    }
                                     }
                                 }
                             }
@@ -2911,8 +2933,8 @@ fun HomeDashboardContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                contentPadding = PaddingValues(start = 0.dp, end = 0.dp, top = 4.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(start = 0.dp, end = 0.dp, top = 0.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
 
             // 2. Permission Banner (if not granted)
@@ -3008,7 +3030,7 @@ fun HomeDashboardContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                            .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 0.dp),
                         horizontalArrangement = Arrangement.spacedBy(24.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -3018,7 +3040,7 @@ fun HomeDashboardContent(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .clickable { onFilterSelected(filter) }
-                                    .padding(vertical = 4.dp)
+                                    .padding(top = 2.dp, bottom = 0.dp)
                             ) {
                                 Text(
                                     text = filter.title,
@@ -3026,7 +3048,7 @@ fun HomeDashboardContent(
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                     color = if (isSelected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                                 )
-                                Spacer(modifier = Modifier.height(5.dp))
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Box(
                                     modifier = Modifier
                                         .width(22.dp)
@@ -3040,8 +3062,9 @@ fun HomeDashboardContent(
                 }
             }
 
-            // 4. Explorer Control Bar: Count + Sort + Grid/List Toggle
-            item {
+            // 4. Explorer Control Bar: Count + Sort + Grid/List Toggle (+ inline pull-to-refresh slot inside same item to avoid phantom gap)
+            item(key = "explorer_controls_and_refresh") {
+                Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3079,7 +3102,7 @@ fun HomeDashboardContent(
                                         com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
                                         showSortMenu = true
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(
                                     text = sortOption.title,
@@ -3165,10 +3188,11 @@ fun HomeDashboardContent(
                         }
 
                         // Grid / List View Toggle
+                        CompositionLocalProvider(LocalMinimumInteractiveComponentEnforcement provides false) {
                         TactileIconButton(
                             onClick = onToggleViewMode,
-                            size = 36.dp,
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            size = 30.dp,
+                            containerColor = Color.Transparent
                         ) {
                             if (isGridView) {
                                 Icon(
@@ -3186,12 +3210,11 @@ fun HomeDashboardContent(
                                 )
                             }
                         }
+                        }
                     }
                 }
-            }
 
-            // 4.5 Inline Pull-to-Refresh Status Header (Pull down -> Release -> Loading -> Refresh succeeded)
-            item(key = "inline_refresh_header") {
+                // 4.5 Inline Pull-to-Refresh Status Header (Pull down -> Release -> Loading -> Refresh succeeded)
                 val pullProgress = pullToRefreshState.progress.coerceIn(0f, 1f)
                 val showInlineRefresh = pullProgress > 0.05f || pullToRefreshState.isRefreshing || showRefreshSucceeded
                 val targetHeight = when {
@@ -3296,6 +3319,7 @@ fun HomeDashboardContent(
                         }
                     }
                 }
+                }
             }
 
             // 5. Content: Shimmer Skeleton | Empty State | Files (List / Grid)
@@ -3340,23 +3364,21 @@ fun HomeDashboardContent(
                             text = when {
                                 searchQuery.isNotEmpty() -> "${languageViewModel.getString("no_files_matching")} \"$searchQuery\""
                                 homeSubSection == HomeSubSection.RECENT -> languageViewModel.getString("no_recent_documents")
-                                activeFilter != PdfListFilter.ALL -> "${languageViewModel.getString("no_filter_files")} (${activeFilter.title})"
+                                activeFilter != PdfListFilter.ALL -> languageViewModel.getString("no_filter_files")
                                 else -> languageViewModel.getString("no_documents_found")
                             },
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             textAlign = TextAlign.Center
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = if (homeSubSection == HomeSubSection.RECENT) {
-                                languageViewModel.getString("no_recent_desc")
-                            } else {
-                                languageViewModel.getString("pull_to_scan_desc")
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
+                        if (homeSubSection == HomeSubSection.RECENT) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = languageViewModel.getString("no_recent_desc"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                         if (searchQuery.isNotEmpty() || (homeSubSection == HomeSubSection.ALL_FILES && (activeFilter != PdfListFilter.ALL || selectedFolderName != null))) {
                             Spacer(modifier = Modifier.height(14.dp))
                             OutlinedButton(
@@ -3387,8 +3409,8 @@ fun HomeDashboardContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             rowFiles.forEach { fileItem ->
                                 Box(modifier = Modifier.weight(1f)) {
@@ -3558,7 +3580,7 @@ fun ListPdfFileCard(
     onShowDetails: () -> Unit,
     onSendToTool: (String) -> Unit,
     onRemoveFromRecent: (() -> Unit)? = null,
-    removeFromRecentLabel: String = "Remove from Recent",
+    removeFromRecentLabel: String = "Remove from recent",
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var thumbnailBitmap by remember(file.path, file.dateModified) { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -3596,7 +3618,7 @@ fun ListPdfFileCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -3707,12 +3729,18 @@ fun GridPdfFileCard(
     onShowDetails: () -> Unit,
     onSendToTool: (String) -> Unit,
     onRemoveFromRecent: (() -> Unit)? = null,
-    removeFromRecentLabel: String = "Remove from Recent",
+    removeFromRecentLabel: String = "Remove from recent",
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var thumbnailBitmap by remember(file.path, file.dateModified) { mutableStateOf<android.graphics.Bitmap?>(null) }
     LaunchedEffect(file.path, file.dateModified) {
         thumbnailBitmap = com.apusapp.utils.ThumbnailManager.getThumbnail(context, File(file.path), targetWidth = 280)
+    }
+
+    val isDark = MaterialTheme.colorScheme.surface.red < 0.3f
+    val formattedDate = remember(file.dateModified) {
+        java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.getDefault())
+            .format(java.util.Date(file.dateModified * 1000L))
     }
 
     TactileCard(
@@ -3731,119 +3759,143 @@ fun GridPdfFileCard(
             }
         },
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface
+            containerColor = if (isSelected) {
+                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.08f)
+            } else {
+                Color.Transparent
+            }
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 3.dp else 1.5.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         border = if (isSelected) {
-            androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+            androidx.compose.foundation.BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
         } else {
-            androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            null
         }
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            // Card Preview Area
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 6.dp)
+        ) {
+            val cardContentWidth = maxWidth
+            val responsiveIconSize = (cardContentWidth * 0.56f).coerceIn(58.dp, 88.dp)
+            val responsiveTitleSize = (cardContentWidth.value * 0.115f).coerceIn(12.5f, 14.5f).sp
+            val responsiveMetaSize = (cardContentWidth.value * 0.098f).coerceIn(11.0f, 12.5f).sp
             val gridDocVisual = rememberDocumentTypeVisual(file)
-            androidx.compose.foundation.layout.BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1.2f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(gridDocVisual.containerColor),
-                contentAlignment = Alignment.Center
-            ) {
-                val minDim = minOf(maxWidth, maxHeight)
-                val responsiveIconSize = (minDim * 0.42f).coerceIn(48.dp, 88.dp)
-                val responsiveFallbackIconSize = (minDim * 0.36f).coerceIn(40.dp, 76.dp)
-                val responsiveLabelSize = (minDim.value * 0.105f).coerceIn(13f, 18f).sp
-                val responsiveSpacing = (minDim * 0.05f).coerceIn(4.dp, 10.dp)
+            val secondaryMetaColor = MaterialTheme.colorScheme.onBackground.copy(alpha = if (isDark) 0.62f else 0.58f)
 
-                if (gridDocVisual.drawableRes == null && thumbnailBitmap != null) {
-                    Image(
-                        bitmap = thumbnailBitmap!!.asImageBitmap(),
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
-                    )
-                } else {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (gridDocVisual.drawableRes != null) {
-                            Image(
-                                painter = androidx.compose.ui.res.painterResource(id = gridDocVisual.drawableRes),
-                                contentDescription = gridDocVisual.badgeLabel,
-                                modifier = Modifier.size(responsiveIconSize),
-                                contentScale = ContentScale.Fit
-                            )
-                        } else {
-                            Icon(
-                                imageVector = gridDocVisual.icon,
-                                contentDescription = gridDocVisual.badgeLabel,
-                                tint = gridDocVisual.tint,
-                                modifier = Modifier.size(responsiveFallbackIconSize)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(responsiveSpacing))
-                        Text(
-                            text = gridDocVisual.badgeLabel,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontSize = responsiveLabelSize,
-                                letterSpacing = 0.5.sp
-                            ),
-                            fontWeight = FontWeight.Bold,
-                            color = gridDocVisual.tint
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Clean Folded Document Icon (transparent canvas matching light/dark theme)
+                Box(
+                    modifier = Modifier
+                        .size(responsiveIconSize + 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (gridDocVisual.drawableRes != null) {
+                        Image(
+                            painter = androidx.compose.ui.res.painterResource(id = gridDocVisual.drawableRes),
+                            contentDescription = gridDocVisual.badgeLabel,
+                            modifier = Modifier.size(responsiveIconSize),
+                            contentScale = ContentScale.Fit
+                        )
+                    } else if (thumbnailBitmap != null) {
+                        Image(
+                            bitmap = thumbnailBitmap!!.asImageBitmap(),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(responsiveIconSize)
+                                .clip(RoundedCornerShape(8.dp)),
+                            contentScale = ContentScale.Crop
+                        )
+                    } else {
+                        Icon(
+                            imageVector = gridDocVisual.icon,
+                            contentDescription = gridDocVisual.badgeLabel,
+                            tint = gridDocVisual.tint,
+                            modifier = Modifier.size(responsiveIconSize * 0.85f)
                         )
                     }
-                }
 
-                if (isSelectionMode) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                            shadowElevation = 2.dp,
-                            modifier = Modifier.size(26.dp)
+                    if (isSelectionMode) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+                                border = if (isSelected) null else androidx.compose.foundation.BorderStroke(
+                                    1.2.dp,
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                ),
+                                shadowElevation = 2.dp,
+                                modifier = Modifier.size(22.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = "Selected",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
-            // File Details & 3-Dot Menu
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = file.name.substringBeforeLast('.', file.name),
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = formatFileSize(file.size),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                // Centered File Name
+                Text(
+                    text = file.name.substringBeforeLast('.', file.name),
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = responsiveTitleSize,
+                        lineHeight = responsiveTitleSize * 1.28f,
+                        fontWeight = FontWeight.Normal,
+                        letterSpacing = 0.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(3.dp))
+
+                // Centered Date
+                Text(
+                    text = formattedDate,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = responsiveMetaSize,
+                        lineHeight = responsiveMetaSize * 1.25f
+                    ),
+                    color = secondaryMetaColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                // Centered Size
+                Text(
+                    text = formatFileSize(file.size),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = responsiveMetaSize,
+                        lineHeight = responsiveMetaSize * 1.25f
+                    ),
+                    color = secondaryMetaColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -3865,14 +3917,16 @@ fun PdfFileContextMenu(
     onShowDetails: () -> Unit,
     onSendToTool: (String) -> Unit,
     onRemoveFromRecent: (() -> Unit)? = null,
-    removeFromRecentLabel: String = "Remove from Recent",
+    removeFromRecentLabel: String = "Remove from recent",
     flattenMoreTools: Boolean = false,
 ) {
     var showMoreTools by remember { mutableStateOf(false) }
     var isProtected by remember(file.path) { mutableStateOf(false) }
 
     LaunchedEffect(file.path, expanded) {
-        if (expanded) {
+        if (!expanded) {
+            showMoreTools = false
+        } else if (file.fileType == "PDF") {
             withContext(Dispatchers.IO) {
                 try {
                     val encrypted = try {
@@ -3895,7 +3949,7 @@ fun PdfFileContextMenu(
                 }
             }
         } else {
-            showMoreTools = false
+            isProtected = false
         }
     }
 
@@ -3963,9 +4017,23 @@ fun PdfFileContextMenu(
                 }
             )
             if (onRemoveFromRecent != null) {
+                val isDarkMenu = MaterialTheme.colorScheme.surface.red < 0.3f
+                val removeContentColor = if (isDarkMenu) Color(0xFFE3E3E6) else Color(0xFF1F2024)
                 DropdownMenuItem(
-                    text = { Text(removeFromRecentLabel) },
-                    leadingIcon = { Icon(Icons.Outlined.HistoryToggleOff, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    text = {
+                        Text(
+                            text = removeFromRecentLabel,
+                            color = removeContentColor
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.RemoveCircleOutline,
+                            contentDescription = null,
+                            tint = removeContentColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
                     onClick = {
                         onDismiss()
                         onRemoveFromRecent()
@@ -4159,41 +4227,38 @@ fun ShimmerGridRowPlaceholder() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        repeat(2) {
-            Card(
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        repeat(3) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(115.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(shimmerColor)
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.8f)
-                            .height(12.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(shimmerColor)
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.45f)
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(shimmerColor)
-                    )
-                }
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(shimmerColor)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.75f)
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(shimmerColor)
+                )
+                Spacer(modifier = Modifier.height(5.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.45f)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(shimmerColor)
+                )
             }
         }
     }
@@ -4207,14 +4272,29 @@ private fun SelectionBottomBarAction(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
     val tint = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 4.dp),
+            .defaultMinSize(minHeight = 58.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (enabled && isPressed) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                else Color.Transparent
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                onClick = {
+                    com.apusapp.utils.HapticManager.light()
+                    onClick()
+                }
+            )
+            .padding(vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
     ) {
         Icon(
             imageVector = icon,
@@ -4302,36 +4382,14 @@ fun DeletePdfDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Default.DeleteForever,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(32.dp)
-            )
-        },
-        title = { Text("Move to Recycle Bin?", fontWeight = FontWeight.Bold) },
-        text = {
-            Text(
-                text = "Move \"${file.name}\" to Recycle Bin? Files in Recycle Bin will be automatically deleted after 30 days.",
-                style = MaterialTheme.typography.bodyMedium
-            )
-        },
-        confirmButton = {
-            Button(
-                onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-            ) {
-                Text("Move to Trash")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        }
+    com.apusapp.ui.components.MoveToRecycleBinDialog(
+        title = "Move to Recycle Bin?",
+        fileName = file.name,
+        description = "Items in Recycle Bin are kept for 30 days before permanent deletion.",
+        confirmText = "Move to Bin",
+        cancelText = "Cancel",
+        onDismiss = onDismiss,
+        onConfirm = onConfirm
     )
 }
 
@@ -4694,7 +4752,7 @@ fun ToolsContent(
                         toolsPrefs.edit().putBoolean("tools_grid_view", isToolsGridView).apply()
                     },
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    color = Color.Transparent,
                     modifier = Modifier.size(42.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {

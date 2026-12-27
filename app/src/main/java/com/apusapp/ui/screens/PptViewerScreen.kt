@@ -849,22 +849,10 @@ fun PptViewerScreen(
     }
 
     if (showInfoDialog) {
-        val bytes = activeFile.length()
-        val sizeStr = if (bytes >= 1024 * 1024) String.format(Locale.US, "%.2f MB", bytes / (1024f * 1024f)) else String.format(Locale.US, "%.1f KB", bytes / 1024f)
-        val dateStr = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(activeFile.lastModified()))
-        AlertDialog(
-            onDismissRequest = { showInfoDialog = false },
-            title = { Text("File Information") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("File Name: ${activeFile.name}")
-                    Text("File Type: ${presentation?.format ?: activeFile.extension.uppercase()} Presentation")
-                    Text("File Size: $sizeStr")
-                    Text("Modified: $dateStr")
-                    Text("Location: ${activeFile.parent.orEmpty()}")
-                }
-            },
-            confirmButton = { TextButton(onClick = { showInfoDialog = false }) { Text("Close") } }
+        com.apusapp.ui.components.DocumentInfoDialog(
+            file = activeFile,
+            typeOverride = activeFile.extension.lowercase().ifBlank { "pptx" },
+            onDismiss = { showInfoDialog = false }
         )
     }
 
