@@ -21,21 +21,33 @@ import java.io.FileOutputStream
 object UnlockPdfService {
 
     /**
-     * Inspects a PDF document to determine its exact encryption status and metadata.
+     * Inspects a PDF document to determine its exact encryption status and metadata,
+     * falling back to [uri] stream access if [file] is not directly readable.
      */
-    suspend fun inspectPdfFile(@Suppress("UNUSED_PARAMETER") context: Context, file: File, @Suppress("UNUSED_PARAMETER") uri: Uri? = null): UnlockPdfItem = withContext(Dispatchers.IO) {
+    suspend fun inspectPdfFile(context: Context, file: File, uri: Uri? = null): UnlockPdfItem = withContext(Dispatchers.IO) {
         var status: EncryptionStatus
         var pageCount = 0
 
         try {
-            PDDocument.load(file).use { doc ->
-                status = if (doc.isEncrypted) {
-                    // Document is encrypted with owner restrictions only (opens with blank password)
-                    EncryptionStatus.RESTRICTIONS_ONLY
-                } else {
-                    EncryptionStatus.NOT_ENCRYPTED
+            val doc = when {
+                file.exists() && file.canRead() -> PDDocument.load(file)
+                uri != null -> context.contentResolver.openInputStream(uri)?.use { input ->
+                    PDDocument.load(input)
                 }
-                pageCount = doc.numberOfPages
+                else -> null
+            }
+            if (doc == null) {
+                status = EncryptionStatus.CORRUPT_OR_UNREADABLE
+            } else {
+                doc.use { opened ->
+                    status = if (opened.isEncrypted) {
+                        // Document is encrypted with owner restrictions only (opens with blank password)
+                        EncryptionStatus.RESTRICTIONS_ONLY
+                    } else {
+                        EncryptionStatus.NOT_ENCRYPTED
+                    }
+                    pageCount = opened.numberOfPages
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -54,7 +66,7 @@ object UnlockPdfService {
         UnlockPdfItem(
             file = file,
             name = file.name,
-            size = file.length(),
+            size = if (file.exists()) file.length() else 0L,
             pageCount = pageCount,
             encryptionStatus = status,
             uri = uri
@@ -162,24 +174,33 @@ object UnlockPdfService {
 
     /**
      * Decrypts a password-protected PDF into a temporary cache file for viewing in the reader,
-     * without saving a duplicate unlocked copy to user storage.
+     * without saving a duplicate unlocked copy to user storage. Supports [sourceUri] fallback
+     * when [sourcePdf] is not directly readable (scoped storage / content:// URIs).
      */
     suspend fun decryptToTempFile(
         context: Context,
         sourcePdf: File,
-        password: String
+        password: String,
+        sourceUri: Uri? = null,
     ): Result<File> = withContext(Dispatchers.IO) {
         var document: PDDocument? = null
         try {
-            document = PDDocument.load(sourcePdf, password)
+            val openedDoc = when {
+                sourcePdf.exists() && sourcePdf.canRead() -> PDDocument.load(sourcePdf, password)
+                sourceUri != null -> context.contentResolver.openInputStream(sourceUri)?.use { inp ->
+                    PDDocument.load(inp, password)
+                } ?: throw IllegalStateException("Cannot open URI stream for decryption")
+                else -> PDDocument.load(sourcePdf, password)
+            }
+            document = openedDoc
             ensureActive()
-            document.setAllSecurityToBeRemoved(true)
+            openedDoc.setAllSecurityToBeRemoved(true)
             ensureActive()
 
             val tempDir = File(context.cacheDir, "reader_decrypted").apply { if (!exists()) mkdirs() }
             val tempFile = File(tempDir, "${sourcePdf.nameWithoutExtension}_${System.currentTimeMillis()}.pdf")
             FileOutputStream(tempFile).use { fos ->
-                document.save(fos)
+                openedDoc.save(fos)
             }
             Result.success(tempFile)
         } catch (e: CancellationException) {

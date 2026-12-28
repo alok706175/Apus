@@ -4459,7 +4459,7 @@ private fun SelectionBottomBarAction(
 }
 
 /**
- * Rename PDF Dialog.
+ * Rename PDF / Document Dialog.
  */
 @Composable
 fun RenamePdfDialog(
@@ -4467,54 +4467,10 @@ fun RenamePdfDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
-    val ext = file.extension.lowercase()
-    val dotExt = if (ext.isNotBlank()) ".$ext" else ""
-    val titleLabel = when (ext) {
-        "pdf" -> "Rename PDF"
-        "doc", "docx" -> "Rename DOC"
-        "xls", "xlsx", "csv" -> "Rename ${ext.uppercase()}"
-        "ppt", "pptx" -> "Rename ${ext.uppercase()}"
-        else -> if (ext.isNotBlank()) "Rename ${ext.uppercase()}" else "Rename File"
-    }
-    var nameInput by remember(file.path) { mutableStateOf(file.nameWithoutExtension) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(titleLabel, fontWeight = FontWeight.Bold) },
-        text = {
-            Column {
-                Text(
-                    text = "Enter a new name for this document:",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = nameInput,
-                    onValueChange = { nameInput = it },
-                    singleLine = true,
-                    suffix = if (dotExt.isNotEmpty()) ({ Text(dotExt) }) else null,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (nameInput.isNotBlank()) {
-                        onConfirm(nameInput.trim())
-                    }
-                }
-            ) {
-                Text("Rename")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        }
+    com.apusapp.ui.components.ApusRenameDialog(
+        file = file,
+        onDismiss = onDismiss,
+        onConfirm = onConfirm
     )
 }
 

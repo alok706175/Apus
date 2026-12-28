@@ -24,6 +24,8 @@ object PDFSearchIndexer {
         query: String,
         includeOcrForScanned: Boolean = true,
         maxOcrPages: Int = 20,
+        caseSensitive: Boolean = false,
+        wholeWord: Boolean = false,
     ): List<PdfSearchMatch> = withContext(Dispatchers.IO) {
         val q = query.trim()
         if (q.isEmpty()) return@withContext emptyList()
@@ -49,15 +51,14 @@ object PDFSearchIndexer {
                         PDFCacheManager.putPageText(fileKey, pageIdx, pageText)
                     }
 
-                    if (pageText.contains(q, ignoreCase = true)) {
-                        var idx = 0
-                        var count = 0
-                        while (true) {
-                            val found = pageText.indexOf(q, startIndex = idx, ignoreCase = true)
-                            if (found == -1) break
-                            count++
-                            idx = found + q.length.coerceAtLeast(1)
-                        }
+                    val ranges = com.apusapp.pdf.reader.PdfReaderMath.findTextRanges(
+                        text = pageText,
+                        query = q,
+                        caseSensitive = caseSensitive,
+                        wholeWord = wholeWord,
+                    )
+                    if (ranges.isNotEmpty()) {
+                        val count = ranges.size
                         for (m in 0 until count) {
                             matches.add(
                                 PdfSearchMatch(

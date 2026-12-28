@@ -138,11 +138,15 @@ object PDFParserEngine {
         sourceUri: Uri? = null,
         query: String,
         includeOcrForScanned: Boolean = true,
+        caseSensitive: Boolean = false,
+        wholeWord: Boolean = false,
     ): List<PdfSearchMatch> = PDFSearchIndexer.searchDocument(
         context = context,
         file = file,
         sourceUri = sourceUri,
         query = query,
         includeOcrForScanned = includeOcrForScanned,
+        caseSensitive = caseSensitive,
+        wholeWord = wholeWord,
     )
 }

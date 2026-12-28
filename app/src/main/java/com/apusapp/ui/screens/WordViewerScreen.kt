@@ -1543,36 +1543,15 @@ fun WordViewerScreen(
         }
     }
 
-    if (showJumpToPageDialog) {
-        var pageInput by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showJumpToPageDialog = false },
-            title = { Text("Go to Page (1 - ${pages.size})") },
-            text = {
-                OutlinedTextField(
-                    value = pageInput,
-                    onValueChange = { ch -> pageInput = ch.filter { it.isDigit() } },
-                    label = { Text("Page number") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+    if (showJumpToPageDialog && pages.isNotEmpty()) {
+        val currentPage = (listState.firstVisibleItemIndex + 1).coerceIn(1, pages.size)
+        com.apusapp.ui.components.ApusGoToPageDialog(
+            currentPage = currentPage,
+            totalPages = pages.size,
+            onJump = { target ->
+                scope.launch { listState.animateScrollToItem(target - 1) }
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val target = pageInput.toIntOrNull()
-                        if (target != null && target in 1..pages.size) {
-                            showJumpToPageDialog = false
-                            scope.launch { listState.animateScrollToItem(target - 1) }
-                        } else {
-                            Toast.makeText(context, "Enter page between 1 and ${pages.size}", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                ) { Text("Go") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showJumpToPageDialog = false }) { Text("Cancel") }
-            }
+            onDismiss = { showJumpToPageDialog = false }
         )
     }
 }

@@ -84,12 +84,6 @@ data class PdfSearchMatch(
     val totalMatchesOnPage: Int,
 )
 
-data class PdfOutlineItem(
-    val title: String,
-    val pageIndex: Int,
-    val depth: Int = 0
-)
-
 data class PdfMetadata(
     val title: String = "",
     val author: String = "",
@@ -983,42 +977,6 @@ object PdfHelper {
             doc.close()
             StorageLocationManager.savePdfToStorage(context, temp, outName).also { temp.delete() }
         }
-    }
-
-    private fun parseOutlineNode(
-        doc: PDDocument,
-        node: com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem,
-        depth: Int,
-        outList: MutableList<PdfOutlineItem>
-    ) {
-        val destPage = try { node.findDestinationPage(doc) } catch (_: Exception) { null }
-        val pIndex = if (destPage != null) {
-            val idx = doc.pages.indexOf(destPage)
-            if (idx >= 0) idx else 0
-        } else 0
-        outList.add(PdfOutlineItem(title = node.title ?: "Untitled Chapter", pageIndex = pIndex, depth = depth))
-
-        var child = node.firstChild
-        while (child != null) {
-            parseOutlineNode(doc, child, depth + 1, outList)
-            child = child.nextSibling
-        }
-    }
-
-    suspend fun extractPdfOutlines(file: File): List<PdfOutlineItem> = withContext(Dispatchers.IO) {
-        if (!file.exists()) return@withContext emptyList()
-        runCatching {
-            PDDocument.load(file).use { doc ->
-                val outline = doc.documentCatalog.documentOutline ?: return@use emptyList()
-                val list = mutableListOf<PdfOutlineItem>()
-                var current = outline.firstChild
-                while (current != null) {
-                    parseOutlineNode(doc, current, 0, list)
-                    current = current.nextSibling
-                }
-                list
-            }
-        }.getOrDefault(emptyList())
     }
 
     fun getPdfFileItem(file: File): PdfFileItem? {
