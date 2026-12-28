@@ -16,8 +16,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -66,9 +71,15 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -915,24 +926,34 @@ fun MainScreen(
 
     // Root Back Handling for Main Screen
     var backPressedTime by remember { mutableLongStateOf(0L) }
+    val rootFocusManager = LocalFocusManager.current
     BackHandler {
         if (isSearchActive) {
+            rootFocusManager.clearFocus()
             isSearchActive = false
             searchQuery = ""
             viewModel.setSearchQuery("")
         } else if (searchQuery.isNotEmpty()) {
+            rootFocusManager.clearFocus()
             searchQuery = ""
             viewModel.setSearchQuery("")
         } else if (selectedTab != NavTab.Home) {
+            rootFocusManager.clearFocus()
             selectedTab = NavTab.Home
+            selectionClearTrigger++
             viewModel.setHomeSubSection(HomeSubSection.RECENT)
+            viewModel.loadRecentFiles(context)
         } else {
             val now = System.currentTimeMillis()
             if (now - backPressedTime < 2000) {
                 (context as? android.app.Activity)?.finish()
             } else {
                 backPressedTime = now
-                Toast.makeText(context, "Press back again to exit", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    languageViewModel.getString("press_back_again_exit"),
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
     }
@@ -1601,6 +1622,7 @@ fun MainScreen(
                                     selected = selectedTab == tab,
                                     onClick = {
                                         com.apusapp.utils.HapticManager.performHaptic(strength = com.apusapp.utils.HapticFeedbackStrength.LIGHT)
+                                        rootFocusManager.clearFocus()
                                         selectedTab = tab
                                         selectionClearTrigger++
                                         if (tab == NavTab.Home) {
@@ -2661,29 +2683,13 @@ fun HomeDashboardContent(
             var isSearchFieldOpen by remember { mutableStateOf(false) }
             var isSearchFocused by remember { mutableStateOf(false) }
             val focusManager = LocalFocusManager.current
-            val rootView = LocalView.current
-            var wasImeVisible by remember { mutableStateOf(false) }
-
-            DisposableEffect(rootView) {
-                val listener = android.view.ViewTreeObserver.OnGlobalLayoutListener {
-                    val imeVisible = androidx.core.view.ViewCompat.getRootWindowInsets(rootView)
-                        ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
-                    if (wasImeVisible && !imeVisible && (isSearchFieldOpen || searchQuery.isNotEmpty())) {
-                        focusManager.clearFocus()
-                    }
-                    wasImeVisible = imeVisible
-                }
-                rootView.viewTreeObserver.addOnGlobalLayoutListener(listener)
-                onDispose {
-                    rootView.viewTreeObserver.removeOnGlobalLayoutListener(listener)
-                }
-            }
 
             BackHandler(enabled = (isSearchFieldOpen || searchQuery.isNotEmpty()) && !isMultiSelectMode) {
                 if (isSearchFocused) {
                     focusManager.clearFocus()
                 } else {
                     focusManager.clearFocus()
+                    isSearchFocused = false
                     onSearchChange("")
                     isSearchFieldOpen = false
                 }
@@ -2780,6 +2786,8 @@ fun HomeDashboardContent(
                                     },
                                     trailingIcon = {
                                         IconButton(onClick = {
+                                            focusManager.clearFocus()
+                                            isSearchFocused = false
                                             onSearchChange("")
                                             isSearchFieldOpen = false
                                         }) {
@@ -2927,8 +2935,20 @@ fun HomeDashboardContent(
                 }
             }
 
-            val hasBeenPrompted by StoragePermissionManager.hasPromptedFlow.collectAsState()
+            val showAllFilesPermissionState = homeSubSection == HomeSubSection.ALL_FILES &&
+                !hasStoragePermission &&
+                displayFiles.isEmpty() &&
+                !isCurrentSectionLoading
 
+            if (showAllFilesPermissionState) {
+                StoragePermissionRequiredEmptyState(
+                    languageViewModel = languageViewModel,
+                    onOpenSettings = onRequestPermissions,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            } else {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2936,60 +2956,6 @@ fun HomeDashboardContent(
                 contentPadding = PaddingValues(start = 0.dp, end = 0.dp, top = 0.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-
-            // 2. Permission Banner (if not granted)
-            // Banner sirf tab dikhe: permission denied ho AND initial permission flow complete ho chuka ho
-            if (!hasStoragePermission && hasBeenPrompted) {
-                item {
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.FolderOpen,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = languageViewModel.getString("storage_access_needed"),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                                )
-                                Text(
-                                    text = languageViewModel.getString("storage_access_desc"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Button(
-                                onClick = onRequestPermissions,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text(languageViewModel.getString("btn_grant"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-            }
 
             // 3. Duplicates + Horizontal Category Filter Chips - shown in All Files
             if (homeSubSection == HomeSubSection.ALL_FILES) {
@@ -3370,15 +3336,6 @@ fun HomeDashboardContent(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             textAlign = TextAlign.Center
                         )
-                        if (homeSubSection == HomeSubSection.RECENT) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = languageViewModel.getString("no_recent_desc"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                        }
                         if (searchQuery.isNotEmpty() || (homeSubSection == HomeSubSection.ALL_FILES && (activeFilter != PdfListFilter.ALL || selectedFolderName != null))) {
                             Spacer(modifier = Modifier.height(14.dp))
                             OutlinedButton(
@@ -3489,8 +3446,196 @@ fun HomeDashboardContent(
                     }
                 }
             }
+            }
         }
         }
+    }
+}
+
+@Composable
+private fun StoragePermissionRequiredEmptyState(
+    languageViewModel: LanguageViewModel,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val backgroundColor = MaterialTheme.colorScheme.background
+    val isDark = backgroundColor.luminance() < 0.5f
+    val docStrokeColor = if (isDark) Color(0xFF9CA3AF) else Color(0xFF717680)
+    val badgeBlue = if (isDark) Color(0xFF0A84FF) else Color(0xFF0A7AFF)
+    val subtitleColor = if (isDark) Color(0xFF9CA3AF) else MaterialTheme.colorScheme.onSurfaceVariant
+
+    val titleText = languageViewModel.getString("allow_files_access_title")
+    val prefixText = languageViewModel.getString("allow_files_access_prefix")
+    val linkText = languageViewModel.getString("allow_files_access_link")
+
+    val subtitleAnnotated = remember(prefixText, linkText, subtitleColor, badgeBlue) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = subtitleColor)) {
+                append(prefixText)
+            }
+            pushStringAnnotation(tag = "SETTINGS", annotation = "settings")
+            withStyle(SpanStyle(color = badgeBlue, fontWeight = FontWeight.Medium)) {
+                append(linkText)
+            }
+            pop()
+        }
+    }
+    var subtitleLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Canvas(modifier = Modifier.size(112.dp)) {
+            val w = size.width
+            val h = size.height
+            val docStrokePx = 3.dp.toPx()
+            val badgeStrokePx = 3.dp.toPx()
+
+            val frontLeft = 0.27f * w
+            val frontTop = 0.10f * h
+            val frontRight = 0.72f * w
+            val frontBottom = 0.78f * h
+            val cornerR = 0.065f * w
+            val foldCut = 0.16f * w
+
+            // Back stacked sheet (peeking right + bottom edge)
+            val dx = 0.075f * w
+            val dy = 0.075f * h
+            val backRight = frontRight + dx
+            val backBottom = frontBottom + dy
+            val backPath = Path().apply {
+                val startY = frontTop + foldCut + 0.04f * h
+                moveTo(backRight - cornerR * 0.45f, startY)
+                quadraticBezierTo(backRight, startY + 0.025f * h, backRight, startY + cornerR * 0.9f)
+                lineTo(backRight, backBottom - cornerR)
+                quadraticBezierTo(backRight, backBottom, backRight - cornerR, backBottom)
+                lineTo(frontLeft + 0.11f * w, backBottom)
+                quadraticBezierTo(frontLeft + 0.05f * w, backBottom, frontLeft + 0.03f * w, frontBottom + 0.035f * h)
+            }
+            drawPath(
+                path = backPath,
+                color = docStrokeColor,
+                style = Stroke(width = docStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+
+            // Front sheet with chamfered top-right folded corner
+            val frontPath = Path().apply {
+                moveTo(frontLeft + cornerR, frontTop)
+                lineTo(frontRight - foldCut, frontTop)
+                lineTo(frontRight, frontTop + foldCut)
+                lineTo(frontRight, frontBottom - cornerR)
+                quadraticBezierTo(frontRight, frontBottom, frontRight - cornerR, frontBottom)
+                lineTo(frontLeft + cornerR, frontBottom)
+                quadraticBezierTo(frontLeft, frontBottom, frontLeft, frontBottom - cornerR)
+                lineTo(frontLeft, frontTop + cornerR)
+                quadraticBezierTo(frontLeft, frontTop, frontLeft + cornerR, frontTop)
+                close()
+            }
+            drawPath(
+                path = frontPath,
+                color = docStrokeColor,
+                style = Stroke(width = docStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+
+            // Two horizontal document text lines inside lower front sheet
+            val lineStartX = frontLeft + 0.085f * w
+            val lineEndX = frontRight - 0.085f * w
+            val line1Y = frontBottom - 0.21f * h
+            val line2Y = frontBottom - 0.12f * h
+            drawLine(
+                color = docStrokeColor,
+                start = androidx.compose.ui.geometry.Offset(lineStartX, line1Y),
+                end = androidx.compose.ui.geometry.Offset(lineEndX, line1Y),
+                strokeWidth = docStrokePx * 0.85f,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = docStrokeColor,
+                start = androidx.compose.ui.geometry.Offset(lineStartX, line2Y),
+                end = androidx.compose.ui.geometry.Offset(lineEndX, line2Y),
+                strokeWidth = docStrokePx * 0.85f,
+                cap = StrokeCap.Round
+            )
+
+            // Gap mask + Blue checkmark circle badge on top-left document border
+            val badgeCenter = androidx.compose.ui.geometry.Offset(
+                x = frontLeft,
+                y = frontTop + 0.38f * (frontBottom - frontTop)
+            )
+            val badgeRadius = 0.135f * w
+            val gapRadius = badgeRadius + 4.5.dp.toPx()
+
+            drawCircle(
+                color = backgroundColor,
+                radius = gapRadius,
+                center = badgeCenter
+            )
+            drawCircle(
+                color = badgeBlue,
+                radius = badgeRadius,
+                center = badgeCenter,
+                style = Stroke(width = badgeStrokePx)
+            )
+
+            val checkPath = Path().apply {
+                moveTo(badgeCenter.x - 0.35f * badgeRadius, badgeCenter.y + 0.04f * badgeRadius)
+                lineTo(badgeCenter.x - 0.07f * badgeRadius, badgeCenter.y + 0.30f * badgeRadius)
+                lineTo(badgeCenter.x + 0.37f * badgeRadius, badgeCenter.y - 0.25f * badgeRadius)
+            }
+            drawPath(
+                path = checkPath,
+                color = badgeBlue,
+                style = Stroke(width = badgeStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(22.dp))
+
+        Text(
+            text = titleText,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            ),
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Text(
+            text = subtitleAnnotated,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 15.sp,
+                lineHeight = 22.sp
+            ),
+            textAlign = TextAlign.Center,
+            onTextLayout = { subtitleLayoutResult = it },
+            modifier = Modifier
+                .semantics {
+                    onClick(label = linkText) {
+                        onOpenSettings()
+                        true
+                    }
+                }
+                .pointerInput(subtitleAnnotated, onOpenSettings) {
+                    detectTapGestures { tapOffset ->
+                        subtitleLayoutResult?.let { layout ->
+                            val offset = layout.getOffsetForPosition(tapOffset)
+                            val hitLink = subtitleAnnotated
+                                .getStringAnnotations(tag = "SETTINGS", start = offset, end = offset)
+                                .isNotEmpty()
+                            if (hitLink) {
+                                onOpenSettings()
+                            }
+                        }
+                    }
+                }
+        )
     }
 }
 
@@ -4702,8 +4847,18 @@ fun ToolsContent(
     languageViewModel: LanguageViewModel,
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val toolsPrefs = remember { context.getSharedPreferences("tools_prefs", Context.MODE_PRIVATE) }
     var isToolsGridView by rememberSaveable { mutableStateOf(toolsPrefs.getBoolean("tools_grid_view", true)) }
+    var isToolsSearchFocused by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = isToolsSearchFocused || searchQuery.isNotEmpty()) {
+        if (isToolsSearchFocused) {
+            focusManager.clearFocus()
+        } else if (searchQuery.isNotEmpty()) {
+            onSearchChange("")
+        }
+    }
 
     val filteredTools = remember(searchQuery, allTools) {
         if (searchQuery.isEmpty()) allTools
@@ -4796,7 +4951,9 @@ fun ToolsContent(
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { isToolsSearchFocused = it.isFocused },
                 shape = RoundedCornerShape(24.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surface,
@@ -5412,37 +5569,24 @@ fun SettingsContent(
     var showClearRecentConfirm by remember { mutableStateOf(false) }
 
     if (showClearRecentConfirm) {
-        AlertDialog(
-            onDismissRequest = { showClearRecentConfirm = false },
-            title = {
-                Text(
-                    text = languageViewModel.getString("clear_recent_title"),
-                    fontWeight = FontWeight.Bold
-                )
+        com.apusapp.ui.components.ClearRecentFilesDialog(
+            title = languageViewModel.getString("clear_recent_title"),
+            description = languageViewModel.getString("clear_recent_desc"),
+            confirmText = languageViewModel.getString("btn_clear"),
+            cancelText = languageViewModel.getString("btn_cancel"),
+            onDismiss = {
+                com.apusapp.utils.HapticManager.light()
+                showClearRecentConfirm = false
             },
-            text = {
-                Text(languageViewModel.getString("clear_recent_desc"))
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showClearRecentConfirm = false
-                        onClearRecent()
-                        Toast.makeText(
-                            context,
-                            languageViewModel.getString("recent_cleared_toast"),
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text(languageViewModel.getString("btn_clear"))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearRecentConfirm = false }) {
-                    Text(languageViewModel.getString("btn_cancel"))
-                }
+            onConfirm = {
+                com.apusapp.utils.HapticManager.light()
+                showClearRecentConfirm = false
+                onClearRecent()
+                Toast.makeText(
+                    context,
+                    languageViewModel.getString("recent_cleared_toast"),
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         )
     }

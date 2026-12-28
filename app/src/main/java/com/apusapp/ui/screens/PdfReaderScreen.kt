@@ -133,7 +133,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.core.content.FileProvider
 import com.apusapp.utils.PdfSearchMatch
 import java.text.SimpleDateFormat
@@ -530,6 +532,26 @@ fun PdfReaderScreen(
         }
     }
     var showThumbnailsSidebar by remember { mutableStateOf(false) }
+    val readerFocusManager = LocalFocusManager.current
+    var isSearchFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isSearchActive) {
+        if (!isSearchActive) isSearchFocused = false
+    }
+
+    BackHandler(enabled = !showMenu && (showThumbnailsSidebar || isSearchActive)) {
+        when {
+            showThumbnailsSidebar -> showThumbnailsSidebar = false
+            isSearchFocused -> readerFocusManager.clearFocus()
+            isSearchActive -> {
+                isSearchActive = false
+                isSearchFocused = false
+                searchQuery = ""
+                searchDetailedMatches = emptyList()
+                currentSearchIndex = 0
+            }
+        }
+    }
     var showWatermarkDialog by remember { mutableStateOf(false) }
     var watermarkInput by remember { mutableStateOf("CONFIDENTIAL") }
 
@@ -2893,7 +2915,9 @@ fun PdfReaderScreen(
                                         fontSize = 14.5.sp
                                     ),
                                     cursorBrush = SolidColor(ApusCoral),
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .onFocusChanged { isSearchFocused = it.isFocused },
                                     decorationBox = { innerTextField ->
                                         Box(contentAlignment = Alignment.CenterStart) {
                                             if (searchQuery.isEmpty()) {

@@ -1,7 +1,14 @@
 package com.apusapp.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,9 +17,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.Backspace
-import androidx.compose.material.icons.filled.Backspace
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Fingerprint
@@ -24,15 +28,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.apusapp.ui.theme.ApusCoral
 import com.apusapp.ui.viewmodel.LanguageViewModel
 import com.apusapp.utils.AppLockManager
 import com.apusapp.utils.HapticManager
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun PinSetupDialog(
@@ -45,91 +54,135 @@ fun PinSetupDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var selectedLength by remember(targetLength) { mutableIntStateOf(targetLength) }
+    val scope = rememberCoroutineScope()
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
-    // Step: 1 = Enter New PIN, 2 = Confirm New PIN
+    var selectedLength by remember(targetLength) { mutableIntStateOf(targetLength) }
     var step by remember(targetLength) { mutableIntStateOf(1) }
     var firstPin by remember(targetLength) { mutableStateOf("") }
     var confirmPin by remember(targetLength) { mutableStateOf("") }
+    var isProcessing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    val activeDotCount = selectedLength
     val currentPin = if (step == 1) firstPin else confirmPin
 
-    // Shake animation on error
     val shakeOffset = remember { Animatable(0f) }
-    LaunchedEffect(errorMessage) {
-        if (errorMessage != null) {
+    var shakeTrigger by remember { mutableIntStateOf(0) }
+    LaunchedEffect(shakeTrigger) {
+        if (shakeTrigger > 0) {
+            shakeOffset.snapTo(0f)
             shakeOffset.animateTo(
                 targetValue = 0f,
                 animationSpec = keyframes {
-                    durationMillis = 350
+                    durationMillis = 260
                     0f at 0
-                    (-15f) at 50
-                    15f at 100
-                    (-10f) at 150
-                    10f at 200
-                    (-5f) at 250
-                    5f at 300
-                    0f at 350
+                    (-14f) at 45
+                    14f at 95
+                    (-10f) at 145
+                    8f at 195
+                    0f at 260
                 }
             )
         }
     }
 
-    fun handleDigit(digit: String) {
-        errorMessage = null
-        HapticManager.light()
+    fun submitConfirmPin(entered: String) {
+        if (isProcessing) return
+        isProcessing = true
+        scope.launch {
+            if (entered == firstPin) {
+                if (isBioPin) {
+                    AppLockManager.setBioPinAsync(context, entered, selectedLength)
+                } else {
+                    AppLockManager.setPinAsync(context, entered, selectedLength)
+                }
+                HapticManager.success()
+                onPinSetSuccess(selectedLength)
+                onDismiss()
+            } else {
+                delay(70L)
+                HapticManager.error()
+                errorMessage = languageViewModel.getString("pin_mismatch_error")
+                confirmPin = ""
+                shakeTrigger++
+            }
+            isProcessing = false
+        }
+    }
 
-        when (step) {
-            1 -> {
-                if (firstPin.length < selectedLength) {
-                    firstPin = firstPin + digit
+    fun handleDigit(digit: String) {
+        if (isProcessing) return
+        errorMessage = null
+
+        if (step == 1) {
+            if (firstPin.length < selectedLength) {
+                val updated = firstPin + digit
+                firstPin = updated
+                if (updated.length == selectedLength) {
+                    isProcessing = true
+                    scope.launch {
+                        delay(110L)
+                        step = 2
+                        confirmPin = ""
+                        errorMessage = null
+                        isProcessing = false
+                    }
                 }
             }
-            2 -> {
-                if (confirmPin.length < selectedLength) {
-                    confirmPin = confirmPin + digit
+        } else {
+            if (confirmPin.length < selectedLength) {
+                val updated = confirmPin + digit
+                confirmPin = updated
+                if (updated.length == selectedLength) {
+                    submitConfirmPin(updated)
                 }
             }
         }
     }
 
     fun handleBackspace() {
+        if (isProcessing) return
         errorMessage = null
-        HapticManager.light()
-
-        when (step) {
-            1 -> {
-                if (firstPin.isNotEmpty()) {
-                    firstPin = firstPin.dropLast(1)
-                }
+        if (step == 1) {
+            if (firstPin.isNotEmpty()) {
+                firstPin = firstPin.dropLast(1)
             }
-            2 -> {
-                if (confirmPin.isNotEmpty()) {
-                    confirmPin = confirmPin.dropLast(1)
-                } else {
-                    step = 1
-                }
+        } else {
+            if (confirmPin.isNotEmpty()) {
+                confirmPin = confirmPin.dropLast(1)
+            } else {
+                step = 1
             }
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
+    val cardBg = if (isDark) Color(0xFF1B1D24) else Color.White
+    val cardBorder = if (isDark) Color.White.copy(alpha = 0.09f) else Color(0xFFE5E7EB)
+    val primaryText = if (isDark) Color(0xFFF9FAFB) else Color(0xFF111827)
+    val secondaryText = if (isDark) Color(0xFF9CA3AF) else Color(0xFF6B7280)
+    val toggleBg = if (isDark) Color.White.copy(alpha = 0.06f) else Color(0xFFF2F4F8)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .wrapContentHeight(),
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+                .padding(horizontal = 16.dp)
+                .widthIn(max = 410.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = cardBg,
+            border = BorderStroke(0.8.dp, cardBorder),
+            shadowElevation = if (isDark) 10.dp else 16.dp,
+            tonalElevation = 0.dp
         ) {
             Column(
                 modifier = Modifier
-                    .padding(20.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 20.dp)
                     .graphicsLayer { translationX = shakeOffset.value },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 // Header
                 Row(
@@ -137,65 +190,85 @@ fun PinSetupDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Surface(
+                        shape = RoundedCornerShape(100.dp),
+                        color = ApusCoral.copy(alpha = if (isDark) 0.16f else 0.10f)
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(38.dp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isBioPin) Icons.Outlined.Fingerprint else Icons.Outlined.Lock,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        Column {
-                            val pfx = if (!titlePrefix.isNullOrEmpty()) "$titlePrefix " else ""
-                            val title = if (step == 1) {
-                                "${pfx}Set $selectedLength-Digit PIN"
-                            } else {
-                                "${pfx}Confirm $selectedLength-Digit PIN"
-                            }
-                            val desc = if (step == 1) {
-                                "Enter a $selectedLength-digit ${if (isBioPin) "backup " else ""}security PIN"
-                            } else {
-                                "Re-enter your $selectedLength-digit ${if (isBioPin) "backup " else ""}PIN"
-                            }
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
+                            Icon(
+                                imageVector = if (isBioPin) Icons.Outlined.Fingerprint else Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = ApusCoral,
+                                modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = desc,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "STEP $step OF 2",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp,
+                                color = ApusCoral
                             )
                         }
                     }
-                    TactileIconButton(
+
+                    Surface(
                         onClick = onDismiss,
-                        icon = Icons.Default.Close,
-                        contentDescription = "Close",
-                        size = 32.dp
-                    )
+                        shape = CircleShape,
+                        color = toggleBg,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close",
+                                tint = secondaryText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                Spacer(modifier = Modifier.height(14.dp))
+
+                val pfx = if (!titlePrefix.isNullOrEmpty()) "$titlePrefix " else ""
+                val title = if (step == 1) {
+                    "${pfx}Set $selectedLength-Digit PIN"
+                } else {
+                    "${pfx}Confirm $selectedLength-Digit PIN"
+                }
+                val desc = if (step == 1) {
+                    "Enter a $selectedLength-digit ${if (isBioPin) "backup " else ""}security PIN"
+                } else {
+                    "Re-enter your $selectedLength-digit ${if (isBioPin) "backup " else ""}PIN"
+                }
+
+                Text(
+                    text = title,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryText,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = desc,
+                    fontSize = 13.sp,
+                    color = secondaryText,
+                    textAlign = TextAlign.Center
+                )
 
                 // Length Selector Toggle (4 Digits vs 6 Digits)
                 if (step == 1 && allowLengthToggle) {
+                    Spacer(modifier = Modifier.height(14.dp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                            .clip(RoundedCornerShape(100.dp))
+                            .background(toggleBg)
                             .padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -204,7 +277,7 @@ fun PinSetupDialog(
                             Surface(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(100.dp))
                                     .clickable {
                                         if (selectedLength != len) {
                                             HapticManager.light()
@@ -214,48 +287,54 @@ fun PinSetupDialog(
                                             errorMessage = null
                                         }
                                     },
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                shape = RoundedCornerShape(8.dp)
+                                color = if (isSelected) ApusCoral else Color.Transparent,
+                                shape = RoundedCornerShape(100.dp)
                             ) {
                                 Text(
                                     text = "$len-Digit PIN",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (isSelected) Color.White else secondaryText,
                                     textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(vertical = 6.dp)
+                                    modifier = Modifier.padding(vertical = 7.dp)
                                 )
                             }
                         }
                     }
                 }
 
-                // PIN Dots Indicator (4 or 6 dots)
+                Spacer(modifier = Modifier.height(20.dp))
+
+                // PIN Dots Indicator
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(vertical = 8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(if (selectedLength >= 6) 14.dp else 18.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    for (i in 0 until activeDotCount) {
+                    for (i in 0 until selectedLength) {
                         val isFilled = i < currentPin.length
                         val scale by animateFloatAsState(
                             targetValue = if (isFilled) 1.25f else 1.0f,
                             animationSpec = spring(
                                 dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessLow
+                                stiffness = Spring.StiffnessMedium
                             ),
-                            label = "PinDotScale_$i"
+                            label = "SetupPinDotScale_$i"
                         )
-
                         val dotColor by animateColorAsState(
                             targetValue = when {
                                 errorMessage != null -> MaterialTheme.colorScheme.error
-                                isFilled -> MaterialTheme.colorScheme.primary
-                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                isFilled -> ApusCoral
+                                else -> Color.Transparent
                             },
-                            animationSpec = tween(150),
-                            label = "PinDotColor_$i"
+                            animationSpec = tween(100, easing = FastOutSlowInEasing),
+                            label = "SetupPinDotColor_$i"
                         )
+                        val ringColor = when {
+                            errorMessage != null -> MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
+                            isFilled -> ApusCoral
+                            isDark -> Color.White.copy(alpha = 0.30f)
+                            else -> Color(0xFF9CA3AF)
+                        }
 
                         Box(
                             modifier = Modifier
@@ -263,83 +342,81 @@ fun PinSetupDialog(
                                     scaleX = scale
                                     scaleY = scale
                                 }
-                                .size(16.dp)
+                                .size(14.dp)
                                 .clip(CircleShape)
                                 .background(dotColor)
                                 .border(
-                                    width = if (isFilled) 0.dp else 1.5.dp,
-                                    color = if (isFilled) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                    width = if (isFilled) 0.dp else 1.6.dp,
+                                    color = if (isFilled) Color.Transparent else ringColor,
                                     shape = CircleShape
                                 )
                         )
                     }
                 }
 
-                if (errorMessage != null) {
-                    Text(
-                        text = errorMessage ?: "",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center
-                    )
-                }
-
-                // Step 2 indicator / helper
-                if (step == 2) {
-                    TextButton(
-                        onClick = {
-                            HapticManager.light()
-                            step = 1
-                            confirmPin = ""
-                            errorMessage = null
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 28.dp)
+                        .padding(top = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (errorMessage != null) {
                         Text(
-                            text = "Change PIN",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
+                            text = errorMessage ?: "",
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center
                         )
+                    } else if (step == 2) {
+                        TextButton(
+                            onClick = {
+                                HapticManager.light()
+                                step = 1
+                                firstPin = ""
+                                confirmPin = ""
+                                errorMessage = null
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = null,
+                                tint = ApusCoral,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Change PIN",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ApusCoral
+                            )
+                        }
                     }
                 }
 
-                // Numeric Keypad Grid: Backspace on Left of 0, Next/Confirm on Right of 0
+                Spacer(modifier = Modifier.height(10.dp))
+
                 NumericKeypad(
                     onDigitClick = { handleDigit(it) },
                     onBackspaceClick = { handleBackspace() },
                     onNextClick = {
                         if (step == 1 && firstPin.length == selectedLength) {
-                            HapticManager.light()
                             step = 2
                             errorMessage = null
                         } else if (step == 2 && confirmPin.length == selectedLength) {
-                            if (confirmPin == firstPin) {
-                                HapticManager.success()
-                                if (isBioPin) {
-                                    AppLockManager.setBioPin(context, confirmPin, selectedLength)
-                                } else {
-                                    AppLockManager.setPin(context, confirmPin, selectedLength)
-                                }
-                                onPinSetSuccess(selectedLength)
-                                onDismiss()
-                            } else {
-                                HapticManager.error()
-                                errorMessage = languageViewModel.getString("pin_mismatch_error")
-                                confirmPin = ""
-                            }
+                            submitConfirmPin(confirmPin)
                         }
                     },
-                    isNextEnabled = if (step == 1) firstPin.length == selectedLength else confirmPin.length == selectedLength,
-                    nextIcon = if (step == 1) Icons.AutoMirrored.Filled.ArrowForward else Icons.Default.Check,
-                    backspaceOnLeft = true
+                    isNextEnabled = currentPin.length == selectedLength,
+                    nextIcon = Icons.Default.Check,
+                    backspaceOnLeft = true,
+                    enabled = !isProcessing,
+                    keySize = 64.dp,
+                    rowSpacing = 12.dp,
+                    columnSpacing = 18.dp
                 )
             }
         }

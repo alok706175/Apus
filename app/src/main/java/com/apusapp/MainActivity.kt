@@ -10,7 +10,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
@@ -155,14 +160,17 @@ class MainActivity : FragmentActivity() {
 
             val requestRuntimePermissionsLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestMultiplePermissions()
-            ) { _ ->
+            ) { permissions ->
+                StoragePermissionManager.setPromptedFirstTime(this@MainActivity, true)
                 StoragePermissionManager.checkPermission(this@MainActivity)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                    !android.os.Environment.isExternalStorageManager()
+                val mediaGranted = permissions[Manifest.permission.READ_MEDIA_IMAGES] == true ||
+                    permissions[Manifest.permission.READ_EXTERNAL_STORAGE] == true ||
+                    StoragePermissionManager.hasMediaRuntimePermission(this@MainActivity)
+                if (StoragePermissionManager.shouldOpenAllFilesSettingsAfterRuntimePrompt(
+                        mediaPermissionGranted = mediaGranted
+                    )
                 ) {
                     openManageAllFilesAccess()
-                } else {
-                    StoragePermissionManager.setPromptedFirstTime(this@MainActivity, true)
                 }
             }
 
@@ -220,9 +228,17 @@ class MainActivity : FragmentActivity() {
                                 }
                             )
                         } else {
-                            Crossfade(
+                            AnimatedContent(
                                 targetState = isLocked,
-                                animationSpec = tween(250),
+                                transitionSpec = {
+                                    if (!targetState) {
+                                        (fadeIn(animationSpec = tween(140)) + scaleIn(initialScale = 0.98f, animationSpec = tween(150)))
+                                            .togetherWith(fadeOut(animationSpec = tween(110)))
+                                    } else {
+                                        fadeIn(animationSpec = tween(130))
+                                            .togetherWith(fadeOut(animationSpec = tween(100)))
+                                    }
+                                },
                                 label = "AppLockTransition"
                             ) { locked ->
                                 if (locked) {

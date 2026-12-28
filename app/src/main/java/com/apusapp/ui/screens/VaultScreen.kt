@@ -101,12 +101,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -192,6 +194,17 @@ fun VaultScreen(
     BackHandler(enabled = isSelectionMode) {
         isSelectionMode = false
         selectedFiles = emptySet()
+    }
+
+    val focusManager = LocalFocusManager.current
+    var isSearchFocused by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = !isSelectionMode && (isSearchFocused || searchQuery.isNotEmpty())) {
+        if (isSearchFocused) {
+            focusManager.clearFocus()
+        } else if (searchQuery.isNotEmpty()) {
+            searchQuery = ""
+        }
     }
 
     fun refresh() {
@@ -608,7 +621,9 @@ fun VaultScreen(
                                 onQueryChange = { searchQuery = it },
                                 isDark = isDark,
                                 bgColor = cardBgColor,
-                                borderColor = cardBorderColor
+                                borderColor = cardBorderColor,
+                                isFocused = isSearchFocused,
+                                onFocusChange = { isSearchFocused = it }
                             )
                         }
 
@@ -1686,12 +1701,17 @@ private fun VaultSearchBar(
     onQueryChange: (String) -> Unit,
     isDark: Boolean,
     bgColor: Color,
-    borderColor: Color
+    borderColor: Color,
+    isFocused: Boolean = false,
+    onFocusChange: (Boolean) -> Unit = {}
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = bgColor,
-        border = BorderStroke(0.75.dp, borderColor),
+        border = BorderStroke(
+            width = if (isFocused) 1.25.dp else 0.75.dp,
+            color = if (isFocused) ApusCoral else borderColor
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .height(46.dp)
@@ -1730,7 +1750,9 @@ private fun VaultSearchBar(
                         fontWeight = FontWeight.Medium
                     ),
                     cursorBrush = SolidColor(ApusCoral),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { onFocusChange(it.isFocused) }
                 )
             }
             if (query.isNotEmpty()) {

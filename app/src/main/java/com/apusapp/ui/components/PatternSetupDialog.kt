@@ -2,29 +2,37 @@ package com.apusapp.ui.components
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.keyframes
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.apusapp.utils.AppLockType
+import androidx.compose.ui.window.DialogProperties
+import com.apusapp.ui.theme.ApusCoral
 import com.apusapp.ui.viewmodel.LanguageViewModel
 import com.apusapp.utils.AppLockManager
+import com.apusapp.utils.AppLockType
 import com.apusapp.utils.HapticManager
+import kotlinx.coroutines.launch
 
 @Composable
 fun PatternSetupDialog(
@@ -33,60 +41,71 @@ fun PatternSetupDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val hasExistingPattern = remember { AppLockManager.hasPatternSet(context) && AppLockManager.lockTypeFlow.value == AppLockType.PATTERN }
-    // Step: 0 = Verify Old Pattern, 1 = Draw New Pattern, 2 = Confirm New Pattern
+    val scope = rememberCoroutineScope()
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+
+    val hasExistingPattern = remember {
+        AppLockManager.hasPatternSet(context) && AppLockManager.lockTypeFlow.value == AppLockType.PATTERN
+    }
+    // Step: 0 = Verify Current Pattern, 1 = Draw New Pattern, 2 = Confirm Pattern
     var step by remember { mutableIntStateOf(if (hasExistingPattern) 0 else 1) }
     var firstPattern by remember { mutableStateOf<List<Int>>(emptyList()) }
-    var confirmPattern by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var isProcessing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isErrorPattern by remember { mutableStateOf(false) }
     var patternResetTrigger by remember { mutableIntStateOf(0) }
 
-    // Shake animation on error
     val shakeOffset = remember { Animatable(0f) }
-    LaunchedEffect(errorMessage) {
-        if (errorMessage != null) {
+    var shakeTrigger by remember { mutableIntStateOf(0) }
+    LaunchedEffect(shakeTrigger) {
+        if (shakeTrigger > 0) {
+            shakeOffset.snapTo(0f)
             shakeOffset.animateTo(
                 targetValue = 0f,
                 animationSpec = keyframes {
-                    durationMillis = 350
+                    durationMillis = 260
                     0f at 0
-                    (-15f) at 50
-                    15f at 100
-                    (-10f) at 150
-                    10f at 200
-                    (-5f) at 250
-                    5f at 300
-                    0f at 350
+                    (-14f) at 45
+                    14f at 95
+                    (-10f) at 145
+                    8f at 195
+                    0f at 260
                 }
             )
         }
     }
 
     fun handlePattern(pattern: List<Int>) {
+        if (isProcessing) return
         errorMessage = null
         isErrorPattern = false
 
         when (step) {
             0 -> {
-                // Verify existing pattern
-                if (AppLockManager.verifyPattern(pattern)) {
-                    HapticManager.success()
-                    step = 1
-                    patternResetTrigger++
-                } else {
-                    HapticManager.error()
-                    isErrorPattern = true
-                    errorMessage = "Incorrect pattern. Try again."
+                isProcessing = true
+                scope.launch {
+                    val ok = AppLockManager.verifyPatternAsync(pattern)
+                    if (ok) {
+                        HapticManager.success()
+                        step = 1
+                        patternResetTrigger++
+                    } else {
+                        HapticManager.error()
+                        isErrorPattern = true
+                        errorMessage = "Incorrect pattern. Try again."
+                        shakeTrigger++
+                    }
+                    isProcessing = false
                 }
             }
+
             1 -> {
-                // Draw new pattern
                 if (pattern.size < 4) {
                     HapticManager.error()
                     isErrorPattern = true
                     errorMessage = "Connect at least 4 dots to create pattern."
                     firstPattern = emptyList()
+                    shakeTrigger++
                 } else {
                     HapticManager.light()
                     firstPattern = pattern
@@ -94,248 +113,262 @@ fun PatternSetupDialog(
                     isErrorPattern = false
                 }
             }
+
             2 -> {
-                // Confirm pattern: user draws, must click Done to set
                 if (pattern.size < 4) {
                     HapticManager.error()
                     isErrorPattern = true
-                    errorMessage = languageViewModel.getString("pattern_min_dots").takeIf { it != "pattern_min_dots" } ?: "Connect at least 4 dots."
-                    confirmPattern = emptyList()
+                    errorMessage = languageViewModel.getString("pattern_min_dots").takeIf { it != "pattern_min_dots" }
+                        ?: "Connect at least 4 dots."
+                    shakeTrigger++
+                } else if (pattern == firstPattern) {
+                    isProcessing = true
+                    scope.launch {
+                        AppLockManager.setPatternAsync(context, pattern)
+                        HapticManager.success()
+                        onPatternSetSuccess()
+                        onDismiss()
+                        isProcessing = false
+                    }
                 } else {
-                    HapticManager.light()
-                    confirmPattern = pattern
-                    errorMessage = null
-                    isErrorPattern = false
+                    HapticManager.error()
+                    isErrorPattern = true
+                    errorMessage = languageViewModel.getString("pattern_mismatch").takeIf { it != "pattern_mismatch" }
+                        ?: "Patterns do not match. Draw again."
+                    shakeTrigger++
                 }
             }
         }
     }
 
-    fun handleDonePattern() {
-        if (confirmPattern == firstPattern) {
-            HapticManager.success()
-            AppLockManager.setPattern(context, confirmPattern)
-            onPatternSetSuccess()
-            onDismiss()
-        } else {
-            HapticManager.error()
-            isErrorPattern = true
-            errorMessage = languageViewModel.getString("pattern_mismatch").takeIf { it != "pattern_mismatch" } ?: "Patterns do not match. Draw again."
-            confirmPattern = emptyList()
-        }
-    }
+    val cardBg = if (isDark) Color(0xFF1B1D24) else Color.White
+    val cardBorder = if (isDark) Color.White.copy(alpha = 0.09f) else Color(0xFFE5E7EB)
+    val primaryText = if (isDark) Color(0xFFF9FAFB) else Color(0xFF111827)
+    val secondaryText = if (isDark) Color(0xFF9CA3AF) else Color(0xFF6B7280)
+    val subtleBg = if (isDark) Color(0xFF2D303A) else Color(0xFFF1F3F7)
 
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .wrapContentHeight(),
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+                .padding(horizontal = 16.dp)
+                .widthIn(max = 410.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = cardBg,
+            border = BorderStroke(0.8.dp, cardBorder),
+            shadowElevation = if (isDark) 10.dp else 16.dp,
+            tonalElevation = 0.dp
         ) {
             Column(
                 modifier = Modifier
-                    .padding(20.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 20.dp)
                     .graphicsLayer { translationX = shakeOffset.value },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Surface(
+                        shape = RoundedCornerShape(100.dp),
+                        color = ApusCoral.copy(alpha = if (isDark) 0.16f else 0.10f)
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(38.dp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Gesture,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        Column {
-                            val title = when (step) {
-                                0 -> "Draw Current Pattern"
-                                1 -> "Draw New Pattern"
-                                else -> "Confirm Pattern"
-                            }
-                            val desc = when (step) {
-                                0 -> "Verify your identity first"
-                                1 -> if (firstPattern.size >= 4) "Pattern recorded. Tap Next to continue" else "Connect at least 4 dots"
-                                else -> if (confirmPattern.isNotEmpty()) "Pattern recorded. Tap Done to set lock" else "Draw pattern again to confirm"
-                            }
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
+                            Icon(
+                                imageVector = Icons.Outlined.Gesture,
+                                contentDescription = null,
+                                tint = ApusCoral,
+                                modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = desc,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = when (step) {
+                                    0 -> "VERIFY CURRENT"
+                                    1 -> "STEP 1 OF 2"
+                                    else -> "STEP 2 OF 2"
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp,
+                                color = ApusCoral
                             )
                         }
                     }
-                    TactileIconButton(
+
+                    Surface(
                         onClick = onDismiss,
-                        icon = Icons.Default.Close,
-                        contentDescription = "Close",
-                        size = 32.dp
-                    )
+                        shape = CircleShape,
+                        color = subtleBg,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close",
+                                tint = secondaryText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                Spacer(modifier = Modifier.height(14.dp))
 
-                if (errorMessage != null) {
-                    Text(
-                        text = errorMessage ?: "",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center
-                    )
+                val title = when (step) {
+                    0 -> "Draw Current Pattern"
+                    1 -> "Draw New Pattern"
+                    else -> "Confirm New Pattern"
+                }
+                val desc = when (step) {
+                    0 -> "Verify your existing pattern to continue"
+                    1 -> if (firstPattern.size >= 4) "Pattern recorded. Tap Continue or redraw" else "Connect at least 4 dots"
+                    else -> "Draw the same pattern again to save"
                 }
 
-                // Interactive Pattern View
+                Text(
+                    text = title,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryText,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = desc,
+                    fontSize = 13.sp,
+                    color = secondaryText,
+                    textAlign = TextAlign.Center
+                )
+
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 24.dp)
+                        .padding(top = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (errorMessage != null) {
+                        Text(
+                            text = errorMessage ?: "",
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+
                 PatternLockView(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = 6.dp),
+                    enabled = !isProcessing,
                     isError = isErrorPattern,
                     resetTrigger = patternResetTrigger,
                     onErrorCleared = { isErrorPattern = false },
                     onPatternCompleted = { handlePattern(it) }
                 )
 
-                // Step 1: Next button / Step 2: Reset action
-                if (step == 1) {
-                    if (firstPattern.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                if (step == 1 && firstPattern.size >= 4) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            onClick = {
+                                HapticManager.light()
+                                firstPattern = emptyList()
+                                errorMessage = null
+                                isErrorPattern = false
+                                patternResetTrigger++
+                            },
+                            shape = RoundedCornerShape(100.dp),
+                            color = subtleBg,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = {
-                                    HapticManager.light()
-                                    firstPattern = emptyList()
-                                    errorMessage = null
-                                    isErrorPattern = false
-                                    patternResetTrigger++
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(44.dp),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text("Clear", fontWeight = FontWeight.SemiBold)
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "Redraw",
+                                    color = primaryText,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            Button(
-                                onClick = {
-                                    if (firstPattern.size >= 4) {
-                                        HapticManager.light()
-                                        step = 2
-                                        errorMessage = null
-                                        isErrorPattern = false
-                                        patternResetTrigger++
-                                    }
-                                },
-                                enabled = firstPattern.size >= 4,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(44.dp),
-                                shape = RoundedCornerShape(12.dp)
+                        }
+
+                        Surface(
+                            onClick = {
+                                HapticManager.light()
+                                step = 2
+                                errorMessage = null
+                                isErrorPattern = false
+                                patternResetTrigger++
+                            },
+                            shape = RoundedCornerShape(100.dp),
+                            color = ApusCoral,
+                            shadowElevation = 2.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Next", fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Continue",
+                                    color = Color.White,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                                     contentDescription = null,
+                                    tint = Color.White,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
                     }
                 } else if (step == 2) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    TextButton(
+                        onClick = {
+                            HapticManager.light()
+                            step = 1
+                            firstPattern = emptyList()
+                            errorMessage = null
+                            isErrorPattern = false
+                            patternResetTrigger++
+                        }
                     ) {
-                        TextButton(
-                            onClick = {
-                                HapticManager.light()
-                                step = 1
-                                firstPattern = emptyList()
-                                confirmPattern = emptyList()
-                                errorMessage = null
-                                isErrorPattern = false
-                                patternResetTrigger++
-                            },
-                            modifier = Modifier.align(Alignment.CenterHorizontally)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                "Change Pattern",
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-
-                        if (confirmPattern.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        HapticManager.light()
-                                        confirmPattern = emptyList()
-                                        errorMessage = null
-                                        isErrorPattern = false
-                                        patternResetTrigger++
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Text("Clear", fontWeight = FontWeight.SemiBold)
-                                }
-                                Button(
-                                    onClick = { handleDonePattern() },
-                                    enabled = confirmPattern.isNotEmpty(),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Text("Done", fontWeight = FontWeight.Bold)
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = null,
+                            tint = ApusCoral,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "Change Pattern",
+                            color = ApusCoral,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }

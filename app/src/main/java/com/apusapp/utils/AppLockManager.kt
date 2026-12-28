@@ -16,9 +16,11 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
@@ -120,6 +122,18 @@ object AppLockManager {
     private var isSystemActivityActive: Boolean = false
     @Volatile
     private var suppressLockUntilUptimeMs: Long = 0L
+    @Volatile
+    private var cachedSalt: String? = null
+    @Volatile
+    private var cachedPinHash: String? = null
+    @Volatile
+    private var cachedBioPinHash: String? = null
+    @Volatile
+    private var cachedPatternHash: String? = null
+    @Volatile
+    private var cachedPinLength: Int = 4
+    @Volatile
+    private var cachedBioPinLength: Int = 4
 
     fun temporarilySuppressLock(durationMs: Long = 300_000L) {
         suppressLockUntilUptimeMs = android.os.SystemClock.uptimeMillis() + durationMs
@@ -198,6 +212,13 @@ object AppLockManager {
             val privacyShield = prefs?.getBoolean(KEY_PRIVACY_SHIELD, true) ?: true
             _isPrivacyShieldEnabledFlow.value = privacyShield
 
+            cachedSalt = prefs?.getString(KEY_DEVICE_SALT, null)
+            cachedPinHash = prefs?.getString(KEY_PIN_HASH, null)
+            cachedPinLength = prefs?.getInt(KEY_PIN_LENGTH, 4) ?: 4
+            cachedBioPinHash = prefs?.getString(KEY_BIO_PIN_HASH, null)
+            cachedBioPinLength = prefs?.getInt(KEY_BIO_PIN_LENGTH, 4) ?: 4
+            cachedPatternHash = prefs?.getString(KEY_PATTERN_HASH, null)
+
             if (lockType == AppLockType.NONE) {
                 _isSessionUnlocked.value = true
             } else {
@@ -238,18 +259,33 @@ object AppLockManager {
 
     fun hasPinSet(context: Context): Boolean {
         init(context)
-        return !prefs?.getString(KEY_PIN_HASH, null).isNullOrEmpty()
+        return !(cachedPinHash ?: prefs?.getString(KEY_PIN_HASH, null)).isNullOrEmpty()
     }
 
     fun getPinLength(context: Context): Int {
         init(context)
-        return prefs?.getInt(KEY_PIN_LENGTH, 4) ?: 4
+        return cachedPinLength
     }
 
     fun setPin(context: Context, pin: String, length: Int = pin.length) {
         init(context)
-        getDeviceSalt()
-        val hash = hashString(pin)
+        val salt = getDeviceSalt()
+        val hash = pbkdf2Hash(pin, salt)
+        savePinHashAndActivate(context, hash, length)
+    }
+
+    suspend fun setPinAsync(context: Context, pin: String, length: Int = pin.length) {
+        init(context)
+        val salt = getDeviceSalt()
+        val hash = withContext(Dispatchers.Default) { pbkdf2Hash(pin, salt) }
+        savePinHashAndActivate(context, hash, length)
+    }
+
+    private fun savePinHashAndActivate(context: Context, hash: String, length: Int) {
+        cachedPinHash = hash
+        cachedPinLength = length
+        cachedBioPinHash = null
+        cachedPatternHash = null
         prefs?.edit()
             ?.putString(KEY_PIN_HASH, hash)
             ?.putInt(KEY_PIN_LENGTH, length)
@@ -264,8 +300,25 @@ object AppLockManager {
     fun verifyPin(pin: String): Boolean {
         if (isLockedOut()) return false
 
-        val savedHash = prefs?.getString(KEY_PIN_HASH, null) ?: return false
+        val savedHash = cachedPinHash ?: prefs?.getString(KEY_PIN_HASH, null)?.also { cachedPinHash = it } ?: return false
         val matched = verifySecretHash(pin, savedHash)
+
+        if (matched) {
+            recordSuccessfulAttempt()
+        } else {
+            recordFailedAttempt()
+        }
+        return matched
+    }
+
+    suspend fun verifyPinAsync(pin: String): Boolean {
+        if (isLockedOut()) return false
+
+        val savedHash = cachedPinHash ?: prefs?.getString(KEY_PIN_HASH, null)?.also { cachedPinHash = it } ?: return false
+        val salt = cachedSalt ?: prefs?.getString(KEY_DEVICE_SALT, null)?.also { cachedSalt = it } ?: SALT
+        val matched = withContext(Dispatchers.Default) {
+            verifySecretHashWithSalt(pin, savedHash, salt)
+        }
 
         if (matched) {
             recordSuccessfulAttempt()
@@ -279,18 +332,33 @@ object AppLockManager {
 
     fun hasBioPinSet(context: Context): Boolean {
         init(context)
-        return !prefs?.getString(KEY_BIO_PIN_HASH, null).isNullOrEmpty()
+        return !(cachedBioPinHash ?: prefs?.getString(KEY_BIO_PIN_HASH, null)).isNullOrEmpty()
     }
 
     fun getBioPinLength(context: Context): Int {
         init(context)
-        return prefs?.getInt(KEY_BIO_PIN_LENGTH, 4) ?: 4
+        return cachedBioPinLength
     }
 
     fun setBioPin(context: Context, pin: String, length: Int = pin.length) {
         init(context)
-        getDeviceSalt()
-        val hash = hashString(pin)
+        val salt = getDeviceSalt()
+        val hash = pbkdf2Hash(pin, salt)
+        saveBioPinHash(hash, length)
+    }
+
+    suspend fun setBioPinAsync(context: Context, pin: String, length: Int = pin.length) {
+        init(context)
+        val salt = getDeviceSalt()
+        val hash = withContext(Dispatchers.Default) { pbkdf2Hash(pin, salt) }
+        saveBioPinHash(hash, length)
+    }
+
+    private fun saveBioPinHash(hash: String, length: Int) {
+        cachedBioPinHash = hash
+        cachedBioPinLength = length
+        cachedPinHash = null
+        cachedPatternHash = null
         prefs?.edit()
             ?.putString(KEY_BIO_PIN_HASH, hash)
             ?.putInt(KEY_BIO_PIN_LENGTH, length)
@@ -303,8 +371,25 @@ object AppLockManager {
     fun verifyBioPin(pin: String): Boolean {
         if (isLockedOut()) return false
 
-        val savedHash = prefs?.getString(KEY_BIO_PIN_HASH, null) ?: return false
+        val savedHash = cachedBioPinHash ?: prefs?.getString(KEY_BIO_PIN_HASH, null)?.also { cachedBioPinHash = it } ?: return false
         val matched = verifySecretHash(pin, savedHash)
+
+        if (matched) {
+            recordSuccessfulAttempt()
+        } else {
+            recordFailedAttempt()
+        }
+        return matched
+    }
+
+    suspend fun verifyBioPinAsync(pin: String): Boolean {
+        if (isLockedOut()) return false
+
+        val savedHash = cachedBioPinHash ?: prefs?.getString(KEY_BIO_PIN_HASH, null)?.also { cachedBioPinHash = it } ?: return false
+        val salt = cachedSalt ?: prefs?.getString(KEY_DEVICE_SALT, null)?.also { cachedSalt = it } ?: SALT
+        val matched = withContext(Dispatchers.Default) {
+            verifySecretHashWithSalt(pin, savedHash, salt)
+        }
 
         if (matched) {
             recordSuccessfulAttempt()
@@ -318,14 +403,29 @@ object AppLockManager {
 
     fun hasPatternSet(context: Context): Boolean {
         init(context)
-        return !prefs?.getString(KEY_PATTERN_HASH, null).isNullOrEmpty()
+        return !(cachedPatternHash ?: prefs?.getString(KEY_PATTERN_HASH, null)).isNullOrEmpty()
     }
 
     fun setPattern(context: Context, pattern: List<Int>) {
         init(context)
-        getDeviceSalt()
+        val salt = getDeviceSalt()
         val patternString = pattern.joinToString(",")
-        val hash = hashString(patternString)
+        val hash = pbkdf2Hash(patternString, salt)
+        savePatternHash(hash)
+    }
+
+    suspend fun setPatternAsync(context: Context, pattern: List<Int>) {
+        init(context)
+        val salt = getDeviceSalt()
+        val patternString = pattern.joinToString(",")
+        val hash = withContext(Dispatchers.Default) { pbkdf2Hash(patternString, salt) }
+        savePatternHash(hash)
+    }
+
+    private fun savePatternHash(hash: String) {
+        cachedPatternHash = hash
+        cachedPinHash = null
+        cachedBioPinHash = null
         prefs?.edit()
             ?.putString(KEY_PATTERN_HASH, hash)
             ?.remove(KEY_PIN_HASH)
@@ -338,9 +438,27 @@ object AppLockManager {
     fun verifyPattern(pattern: List<Int>): Boolean {
         if (isLockedOut()) return false
 
-        val savedHash = prefs?.getString(KEY_PATTERN_HASH, null) ?: return false
+        val savedHash = cachedPatternHash ?: prefs?.getString(KEY_PATTERN_HASH, null)?.also { cachedPatternHash = it } ?: return false
         val patternString = pattern.joinToString(",")
         val matched = verifySecretHash(patternString, savedHash)
+
+        if (matched) {
+            recordSuccessfulAttempt()
+        } else {
+            recordFailedAttempt()
+        }
+        return matched
+    }
+
+    suspend fun verifyPatternAsync(pattern: List<Int>): Boolean {
+        if (isLockedOut()) return false
+
+        val savedHash = cachedPatternHash ?: prefs?.getString(KEY_PATTERN_HASH, null)?.also { cachedPatternHash = it } ?: return false
+        val salt = cachedSalt ?: prefs?.getString(KEY_DEVICE_SALT, null)?.also { cachedSalt = it } ?: SALT
+        val patternString = pattern.joinToString(",")
+        val matched = withContext(Dispatchers.Default) {
+            verifySecretHashWithSalt(patternString, savedHash, salt)
+        }
 
         if (matched) {
             recordSuccessfulAttempt()
@@ -473,15 +591,19 @@ object AppLockManager {
         val editor = prefs?.edit()?.putString(KEY_LOCK_TYPE, type.id)
         when (type) {
             AppLockType.NONE, AppLockType.DEVICE_CREDENTIAL -> {
+                cachedPinHash = null; cachedBioPinHash = null; cachedPatternHash = null
                 editor?.remove(KEY_PIN_HASH)?.remove(KEY_PIN_LENGTH)?.remove(KEY_BIO_PIN_HASH)?.remove(KEY_BIO_PIN_LENGTH)?.remove(KEY_PATTERN_HASH)
             }
             AppLockType.PIN_4, AppLockType.PIN_6 -> {
+                cachedBioPinHash = null; cachedPatternHash = null
                 editor?.remove(KEY_BIO_PIN_HASH)?.remove(KEY_BIO_PIN_LENGTH)?.remove(KEY_PATTERN_HASH)
             }
             AppLockType.BIOMETRIC_OR_PIN -> {
+                cachedPinHash = null; cachedPatternHash = null
                 editor?.remove(KEY_PIN_HASH)?.remove(KEY_PIN_LENGTH)?.remove(KEY_PATTERN_HASH)
             }
             AppLockType.PATTERN -> {
+                cachedPinHash = null; cachedBioPinHash = null
                 editor?.remove(KEY_PIN_HASH)?.remove(KEY_PIN_LENGTH)?.remove(KEY_BIO_PIN_HASH)?.remove(KEY_BIO_PIN_LENGTH)
             }
         }
@@ -526,6 +648,11 @@ object AppLockManager {
 
     fun clearAllLockData(context: Context) {
         init(context)
+        cachedPinHash = null
+        cachedBioPinHash = null
+        cachedPatternHash = null
+        cachedPinLength = 4
+        cachedBioPinLength = 4
         _lockTypeFlow.value = AppLockType.NONE
         prefs?.edit()
             ?.putString(KEY_LOCK_TYPE, AppLockType.NONE.id)
@@ -792,17 +919,13 @@ object AppLockManager {
     }
 
     private fun getDeviceSalt(): String {
-        var salt = prefs?.getString(KEY_DEVICE_SALT, null)
+        var salt = cachedSalt ?: prefs?.getString(KEY_DEVICE_SALT, null)
         if (salt.isNullOrBlank()) {
             salt = "Apus_" + java.util.UUID.randomUUID().toString().replace("-", "")
             prefs?.edit()?.putString(KEY_DEVICE_SALT, salt)?.apply()
         }
+        cachedSalt = salt
         return salt
-    }
-
-    private fun hashString(input: String): String {
-        val salt = prefs?.getString(KEY_DEVICE_SALT, null) ?: SALT
-        return pbkdf2Hash(input, salt)
     }
 
     private fun pbkdf2Hash(input: String, salt: String): String {
@@ -820,7 +943,11 @@ object AppLockManager {
     }
 
     private fun verifySecretHash(input: String, savedHash: String): Boolean {
-        val salt = prefs?.getString(KEY_DEVICE_SALT, null) ?: SALT
+        val salt = cachedSalt ?: prefs?.getString(KEY_DEVICE_SALT, null)?.also { cachedSalt = it } ?: SALT
+        return verifySecretHashWithSalt(input, savedHash, salt)
+    }
+
+    private fun verifySecretHashWithSalt(input: String, savedHash: String, salt: String): Boolean {
         val computed = if (savedHash.startsWith(PBKDF2_PREFIX)) {
             pbkdf2Hash(input, salt)
         } else {
